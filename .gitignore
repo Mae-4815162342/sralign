@@ -1,0 +1,14 @@
+/target
+/dist
+*.so
+*.pyd
+__pycache__/
+*.egg-info/
+.venv/
+*.sri
+*.bam
+*.sam
+*.fastq
+*.fastq.gz
+*.sra
+/benchmark_work/

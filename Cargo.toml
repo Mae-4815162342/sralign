@@ -1,0 +1,38 @@
+[package]
+name = "sralign"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "Streaming SRA/ENA short-read aligner (minimap2-style minimizer seed-chain-extend) with optional CUDA acceleration"
+readme = "README.md"
+
+[lib]
+name = "sralign"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+# Python extension module (enabled by maturin, see pyproject.toml)
+python = ["dep:pyo3"]
+# CUDA acceleration through cudarc + NVRTC (runtime compilation, no nvcc needed at build time)
+cuda = ["dep:cudarc"]
+
+[dependencies]
+anyhow = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+crc32fast = "1"
+rayon = "1"
+crossbeam-channel = "0.5"
+memmap2 = "0.9"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+log = "0.4"
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"], optional = true }
+cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-12000"], optional = true }
+
+[dev-dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"

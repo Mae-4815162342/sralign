@@ -1,0 +1,40 @@
+[build-system]
+requires = ["maturin>=1.5,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "sralign"
+version = "0.2.0"
+description = "Stream reads from SRA/ENA and align them on the fly (minimap2-style aligner in Rust, optional CUDA)"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+authors = [{ name = "sralign contributors" }]
+keywords = ["bioinformatics", "alignment", "SRA", "ENA", "bowtie2", "CUDA", "NGS"]
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "License :: OSI Approved :: MIT License",
+]
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+bench = ["matplotlib>=3.6", "pysam>=0.21"]
+
+[project.scripts]
+sralign = "sralign.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/your-org/sralign"
+
+[tool.maturin]
+python-source = "python"
+module-name = "sralign._sralign"
+# CUDA support is always compiled in: the driver/NVRTC are loaded at runtime,
+# so the same wheel works with or without a GPU.
+features = ["python", "cuda"]
+strip = true
