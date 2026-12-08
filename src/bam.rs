@@ -70,20 +70,12 @@ fn cigar_op_code(op: u8) -> u32 {
 /// UCSC binning scheme (SAM spec 5.3), `end` exclusive.
 pub fn reg2bin(beg: i64, end: i64) -> u16 {
     let end = end - 1;
-    if beg >> 14 == end >> 14 {
-        return (((1 << 15) - 1) / 7 + (beg >> 14)) as u16;
-    }
-    if beg >> 17 == end >> 17 {
-        return (((1 << 12) - 1) / 7 + (beg >> 17)) as u16;
-    }
-    if beg >> 20 == end >> 20 {
-        return (((1 << 9) - 1) / 7 + (beg >> 20)) as u16;
-    }
-    if beg >> 23 == end >> 23 {
-        return (((1 << 6) - 1) / 7 + (beg >> 23)) as u16;
-    }
-    if beg >> 26 == end >> 26 {
-        return (((1 << 3) - 1) / 7 + (beg >> 26)) as u16;
+    // first bin of each level: ((1 << 3l) - 1) / 7 for l = 5..1
+    const LEVELS: [(u32, i64); 5] = [(14, 4681), (17, 585), (20, 73), (23, 9), (26, 1)];
+    for (shift, first) in LEVELS {
+        if beg >> shift == end >> shift {
+            return (first + (beg >> shift)) as u16;
+        }
     }
     0
 }
@@ -140,7 +132,7 @@ pub fn encode_bam(r: &SamRec, out: &mut Vec<u8>) {
         out.push((hi << 4) | lo);
     }
     if r.qual.is_empty() {
-        out.extend(std::iter::repeat(0xFFu8).take(r.seq.len()));
+        out.extend(std::iter::repeat_n(0xFFu8, r.seq.len()));
     } else {
         out.extend(r.qual.iter().map(|&q| q.saturating_sub(33)));
     }

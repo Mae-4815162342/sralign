@@ -5,39 +5,45 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   rust:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Unit tests + CUDA-kernel emulation parity test
         run: cargo test --release --features cuda
       - name: Clippy
-        run: |
-          rustup component add clippy
-          cargo clippy --release --features cuda -- -A clippy::too_many_arguments
+        run: cargo clippy --release --features cuda,python --all-targets -- -A clippy::too_many_arguments
 
   python:
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        python: ["3.9", "3.12"]
+        python: ["3.10", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Build and install
         run: |
-          pip install maturin pytest numpy pysam
+          python -m pip install --upgrade pip
+          python -m pip install maturin pytest numpy pysam
           maturin build --release -o dist
-          pip install dist/*.whl
+          python -m pip install dist/*.whl
       - name: End-to-end tests
-        run: pytest -q tests/python
+        run: python -m pytest -q tests/python
 
   wheels:
     if: startsWith(github.ref, 'refs/tags/v')

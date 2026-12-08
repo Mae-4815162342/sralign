@@ -19,7 +19,7 @@ ENA HTTPS ─────►│ gzip → FASTQ  R1 ─┐                    │
 ## Installation
 
 ```bash
-pip install .            # depuis ce dépôt (Rust ≥ 1.74 requis : https://rustup.rs)
+pip install .            # depuis ce dépôt (Rust ≥ 1.87 requis : https://rustup.rs)
 # ou, pour développer :
 pip install maturin && maturin develop --release
 ```

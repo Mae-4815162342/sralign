@@ -68,7 +68,7 @@ impl HostJobs {
     }
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(target_os = "macos")))]
 mod imp {
     use super::*;
     use anyhow::{anyhow, Result};
@@ -203,21 +203,21 @@ mod imp {
     }
 }
 
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", not(target_os = "macos")))]
 pub use imp::GpuBackend;
 
 /// Is this build compiled with CUDA support?
 pub fn compiled_with_cuda() -> bool {
-    cfg!(feature = "cuda")
+    cfg!(all(feature = "cuda", not(target_os = "macos")))
 }
 
 /// Try to create a GPU backend. Returns None (with a reason) when unavailable.
 pub fn try_backend(idx: &Index, cfg: &AlignCfg, device: usize) -> Result<Box<dyn DpBackend>, String> {
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", not(target_os = "macos")))]
     {
         GpuBackend::try_new(idx, cfg, device).map(|g| Box::new(g) as Box<dyn DpBackend>).map_err(|e| e.to_string())
     }
-    #[cfg(not(feature = "cuda"))]
+    #[cfg(not(all(feature = "cuda", not(target_os = "macos"))))]
     {
         let _ = (idx, cfg, device);
         Err("sralign was built without the 'cuda' feature".into())

@@ -100,7 +100,7 @@ fn run<const TB: bool>(
         prof[4] = -sc.np;
         prof[5] = -OOB_PEN;
         let e_ok = i >= gbar && i + gbar <= m;
-        let f_ok = i - 1 >= gbar && i - 1 + gbar < m;
+        let f_ok = i > gbar && i - 1 + gbar < m;
         let rrow = &refw[i - 1..i - 1 + bw];
         let hp = &buf.h_prev[..bw];
         let fp = &buf.f_prev[..bw];

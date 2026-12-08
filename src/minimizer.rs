@@ -115,7 +115,7 @@ mod tests {
         for st in 0..=kmers.len().saturating_sub(w) {
             let mut best: Option<(u64, u32)> = None;
             for x in kmers[st..st + w].iter().flatten() {
-                if best.map_or(true, |b| x.0 < b.0) {
+                if best.is_none_or(|b| x.0 < b.0) {
                     best = Some(*x);
                 }
             }

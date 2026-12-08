@@ -7,7 +7,7 @@ use sralign::fastq::Read;
 use sralign::gpu::{CpuBatchBackend, HostJobs};
 use sralign::index::Index;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn rng(s: &mut u64) -> u64 {
@@ -23,7 +23,7 @@ fn put<T: Copy>(out: &mut Vec<u8>, v: &[T]) {
     out.extend_from_slice(bytes);
 }
 
-fn run_mode(local: bool, dir: &PathBuf, idx: &Index, genome: &[Vec<u8>]) {
+fn run_mode(local: bool, dir: &Path, idx: &Index, genome: &[Vec<u8>]) {
     let cfg = AlignCfg::new(local, "sensitive").unwrap();
     let mut seed = 99u64 + local as u64;
     let mut reads = Vec::new();
@@ -33,7 +33,7 @@ fn run_mode(local: bool, dir: &PathBuf, idx: &Index, genome: &[Vec<u8>]) {
         let st = (rng(&mut seed) % (genome[c].len() - len) as u64) as usize;
         let mut s: Vec<u8> = genome[c][st..st + len].to_vec();
         for b in s.iter_mut() {
-            if rng(&mut seed) % 40 == 0 {
+            if rng(&mut seed).is_multiple_of(40) {
                 *b = b"ACGTN"[(rng(&mut seed) % 5) as usize];
             }
         }

@@ -9,9 +9,10 @@
 //!    every chain scoring at least `chain_ratio` x the best one becomes a candidate locus;
 //! 3. extend candidates by score order: an ungapped alignment on the chain diagonal is
 //!    accepted when no gapped alignment can beat it, otherwise a banded affine-gap DP
-//!    is run (bowtie2 scoring), stopping after `-D` extensions that improve neither best
-//!    nor second-best;
+//!    is run (bowtie2 scoring), stopping after `-D` extensions that improve neither
+//!    best nor second-best;
 //! 4. traceback the best hit, compute MAPQ from best/second-best (bowtie2 V2 model).
+//!
 //! Paired-end reads are aligned mate by mate, then paired (concordance on orientation
 //! and fragment length) with DP-based mate rescue when only one mate is placed.
 //!
@@ -174,6 +175,9 @@ impl Prep {
     }
     pub fn len(&self) -> usize {
         self.seq[0].len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.seq[0].is_empty()
     }
 }
 
@@ -782,7 +786,7 @@ pub fn report_paired(
                 }
             }
         }
-        v.sort_by(|x, y| y.0.cmp(&x.0));
+        v.sort_by_key(|x| std::cmp::Reverse(x.0));
         v
     };
     let mut pairs = find_pairs(&h1, &h2);
@@ -976,7 +980,9 @@ fn extend_all(
 ) -> Vec<Vec<Hit>> {
     if let Some(be) = backend {
         // ungapped fast path on the CPU; only the remaining candidates go to the device
-        let split: Vec<(Vec<Cand>, Vec<Option<ScoreHit>>, Vec<Cand>)> = preps
+        // (all candidates, fast-path results, candidates left for the device)
+        type Split = (Vec<Cand>, Vec<Option<ScoreHit>>, Vec<Cand>);
+        let split: Vec<Split> = preps
             .par_iter()
             .zip(cands.par_iter())
             .map(|(p, c)| {

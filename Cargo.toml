@@ -2,6 +2,7 @@
 name = "sralign"
 version = "0.2.0"
 edition = "2021"
+rust-version = "1.87"
 license = "MIT"
 description = "Streaming SRA/ENA short-read aligner (minimap2-style minimizer seed-chain-extend) with optional CUDA acceleration"
 readme = "README.md"
@@ -27,6 +28,9 @@ memmap2 = "0.9"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 log = "0.4"
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"], optional = true }
+
+# CUDA is never available on macOS: the dependency only exists on other targets
+[target.'cfg(not(target_os = "macos"))'.dependencies]
 cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-12000"], optional = true }
 
 [dev-dependencies]

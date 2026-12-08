@@ -29,7 +29,7 @@ bench = ["matplotlib>=3.6", "pysam>=0.21"]
 sralign = "sralign.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/your-org/sralign"
+Homepage = "https://github.com/Mae-4815162342/sralign"
 
 [tool.maturin]
 python-source = "python"

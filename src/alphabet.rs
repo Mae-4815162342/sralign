@@ -26,7 +26,7 @@ static ENC: [u8; 256] = {
     t
 };
 
-pub const DEC: [u8; 6] = [b'A', b'C', b'G', b'T', b'N', b'N'];
+pub const DEC: [u8; 6] = *b"ACGTNN";
 
 #[inline(always)]
 pub fn encode_base(b: u8) -> u8 {
