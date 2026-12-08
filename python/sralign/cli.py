@@ -78,6 +78,10 @@ def build_parser() -> argparse.ArgumentParser:
     out.add_argument("-o", "--output", default=None, help="output file (.bam/.sam, '-' = SAM on stdout)")
     out.add_argument("--outdir", default=".", help="directory for one BAM per run when several runs are aligned")
     out.add_argument("--merge", action="store_true", help="merge all runs in a single output (one @RG per run)")
+    out.add_argument("--read-group", nargs="+", metavar="ID", default=None,
+                     help="read-group IDs (@RG/RG:Z) for local inputs, one per file (-U, --interleaved) or per pair (-1/-2), in order")
+    out.add_argument("--sample", default=None, metavar="NAME",
+                     help="sample name written in the SM field of every @RG (default: the read-group ID)")
     out.add_argument("--sam", action="store_true", help="write SAM instead of BAM")
     out.add_argument("--compression", type=int, default=4, help="BGZF compression level 0-9")
     out.add_argument("--no-unal", action="store_true", help="suppress SAM records for unaligned reads")
@@ -103,8 +107,10 @@ def build_parser() -> argparse.ArgumentParser:
     al.add_argument("--rfg", type=_pair, default=None, help="reference gap open,extend")
     al.add_argument("--max-band", type=int, default=32, help="max DP band half-width (<=64)")
     pe = pa.add_argument_group("paired-end")
-    pe.add_argument("-I", "--minins", type=int, default=0)
-    pe.add_argument("-X", "--maxins", type=int, default=500)
+    pe.add_argument("-I", "--minins", type=int, default=None,
+                    help="minimum fragment length (default: inferred from the data, as bwa/minimap2)")
+    pe.add_argument("-X", "--maxins", type=int, default=None,
+                    help="maximum fragment length (default: inferred from the data, at least 500)")
     ori = pe.add_mutually_exclusive_group()
     ori.add_argument("--fr", dest="orientation", action="store_const", const="fr")
     ori.add_argument("--rf", dest="orientation", action="store_const", const="rf")
@@ -118,6 +124,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="'emulate' runs the GPU batch code path on the CPU (testing)")
     perf.add_argument("--device", type=int, default=0, help="CUDA device ordinal")
     perf.add_argument("--preload", action="store_true", help="read the whole index in RAM before starting")
+    perf.add_argument("--max-reads", type=int, default=0,
+                      help="stop after this many reads (single-end) or pairs (paired-end) per output; 0 = all")
     pa.add_argument("-q", "--quiet", action="store_true")
     pa.add_argument("-v", "--verbose", action="store_true")
     return p
@@ -184,6 +192,11 @@ def _file_jobs(args) -> list[tuple[str, dict]]:
         jobs.append((label(u), {"type": "single", "r1": u}))
     for f in args.interleaved or []:
         jobs.append((label(f), {"type": "interleaved", "r1": f}))
+    if args.read_group:
+        if len(args.read_group) != len(jobs):
+            raise SystemExit(f"error: --read-group needs {len(jobs)} IDs (one per input), got {len(args.read_group)}")
+        for (_, j), rg in zip(jobs, args.read_group):
+            j["rg"] = rg
     return jobs
 
 
@@ -195,10 +208,11 @@ def _align_kwargs(args) -> dict:
         compression=args.compression, local=local, preset=preset,
         max_occ=args.max_occ, max_fail=args.D, max_ext=args.max_ext, chain_ratio=args.chain_ratio,
         score_min=args.score_min, ma=args.ma, mp=args.mp, np=args.np, rdg=args.rdg, rfg=args.rfg,
-        max_band=args.max_band, minins=args.minins, maxins=args.maxins, orientation=args.orientation or "fr",
+        max_band=args.max_band, minins=args.minins, maxins=args.maxins, orientation=args.orientation or "auto",
         no_mixed=args.no_mixed, no_discordant=args.no_discordant, no_unal=args.no_unal,
         threads=args.threads, batch_size=args.batch_size, gpu=args.gpu, device=args.device,
         progress=not args.quiet, command_line=" ".join(["sralign"] + sys.argv[1:]),
+        max_reads=args.max_reads,
     )
 
 
@@ -212,6 +226,10 @@ def cmd_align(args) -> int:
         jobs = _file_jobs(args)
     if not jobs:
         raise SystemExit("error: no input (use --sra, -1/-2, -U or --interleaved)")
+    if args.sample:
+        for _, j in jobs:
+            j["sm"] = args.sample
+            j.setdefault("rg", args.sample)
     idx = core.Index(args.index, args.preload)
     kw = _align_kwargs(args)
     ext = ".sam" if kw["format"] == "sam" else ".bam"

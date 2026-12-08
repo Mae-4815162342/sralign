@@ -45,12 +45,124 @@ pub struct PairCfg {
     pub orient: Orientation,
     pub no_mixed: bool,
     pub no_discordant: bool,
+    /// infer the fragment-length range from the data (when -I/-X were not given)
+    pub auto_insert: bool,
+    /// infer the mate orientation from the data (when --fr/--rf/--ff was not given)
+    pub auto_orient: bool,
 }
 
 impl Default for PairCfg {
     fn default() -> Self {
-        PairCfg { minins: 0, maxins: 500, orient: Orientation::FR, no_mixed: false, no_discordant: false }
+        PairCfg {
+            minins: 0,
+            maxins: 500,
+            orient: Orientation::FR,
+            no_mixed: false,
+            no_discordant: false,
+            auto_insert: true,
+            auto_orient: true,
+        }
     }
+}
+
+/// Library model inferred from confidently placed pairs (like bwa mem does).
+#[derive(Clone, Debug)]
+pub struct PairModel {
+    pub orient: Orientation,
+    pub minins: i64,
+    pub maxins: i64,
+    pub median: i64,
+    pub q25: i64,
+    pub q75: i64,
+    /// pairs used for the estimate
+    pub n: usize,
+    /// share of the used pairs in each orientation (FR, RF, FF)
+    pub orient_frac: [f64; 3],
+}
+
+impl PairModel {
+    pub fn describe(&self) -> String {
+        format!(
+            "paired-end library: {:?} ({:.0}% FR / {:.0}% RF / {:.0}% FF), fragment median {} bp (IQR {}-{}), concordant if {}-{} bp ({} unique pairs)",
+            self.orient,
+            100.0 * self.orient_frac[0],
+            100.0 * self.orient_frac[1],
+            100.0 * self.orient_frac[2],
+            self.median,
+            self.q25,
+            self.q75,
+            self.minins,
+            self.maxins,
+            self.n
+        )
+    }
+}
+
+/// Infer orientation and fragment-length range from mates that both have a single,
+/// unambiguous hit on the same chromosome close to each other.
+pub fn estimate_pair_model(cfg: &PairCfg, hp: &[(Vec<Hit>, Vec<Hit>)], m1: &[usize], m2: &[usize]) -> Option<PairModel> {
+    let mut frags: [Vec<i64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for (i, (h1, h2)) in hp.iter().enumerate() {
+        if h1.len() != 1 || h2.len() != 1 {
+            continue;
+        }
+        let (a, b) = (&h1[0], &h2[0]);
+        if a.chrom != b.chrom {
+            continue;
+        }
+        let (sa, ea) = (a.approx_start(m1[i]), a.end);
+        let (sb, eb) = (b.approx_start(m2[i]), b.end);
+        let frag = ea.max(eb) - sa.min(sb);
+        if frag > 50_000 {
+            continue;
+        }
+        let o = if a.strand == b.strand {
+            2
+        } else {
+            let (plus_s, minus_s) = if a.strand == 0 { (sa, sb) } else { (sb, sa) };
+            if plus_s <= minus_s {
+                0
+            } else {
+                1
+            }
+        };
+        frags[o].push(frag);
+    }
+    let total: usize = frags.iter().map(|v| v.len()).sum();
+    if total < 100 {
+        return None;
+    }
+    let o = if cfg.auto_orient {
+        (0..3).max_by_key(|&i| frags[i].len()).unwrap()
+    } else {
+        match cfg.orient {
+            Orientation::FR => 0,
+            Orientation::RF => 1,
+            Orientation::FF => 2,
+        }
+    };
+    let v = &mut frags[o];
+    if v.len() < 50 {
+        return None;
+    }
+    v.sort_unstable();
+    let q = |f: f64| v[((v.len() - 1) as f64 * f) as usize];
+    let (q25, med, q75) = (q(0.25), q(0.5), q(0.75));
+    let iqr = (q75 - q25).max(10);
+    // bwa-like bounds; never stricter than bowtie2's default 0-500 window
+    let minins = if cfg.auto_insert { (q25 - 3 * iqr).max(0).min(cfg.minins.max(0)) } else { cfg.minins };
+    let maxins = if cfg.auto_insert { (q75 + 3 * iqr).clamp(500, 100_000) } else { cfg.maxins };
+    let fr = |i: usize| frags[i].len() as f64 / total as f64;
+    Some(PairModel {
+        orient: [Orientation::FR, Orientation::RF, Orientation::FF][o],
+        minins,
+        maxins,
+        median: med,
+        q25,
+        q75,
+        n: total,
+        orient_frac: [fr(0), fr(1), fr(2)],
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -1047,13 +1159,16 @@ pub fn align_unpaired_batch(
         .collect()
 }
 
+/// Align a batch of pairs. When the configuration asks for it, the library model
+/// (orientation, fragment range) is first inferred from this batch and returned so
+/// that the caller can reuse it for the following batches.
 pub fn align_paired_batch(
     idx: &Index,
     cfg: &AlignCfg,
     pairs: &[(Read, Read)],
     backend: Option<&dyn DpBackend>,
     stats: &Stats,
-) -> Vec<SamRec> {
+) -> (Vec<SamRec>, Option<PairModel>) {
     // mates interleaved: 2i = mate1, 2i+1 = mate2
     let preps: Vec<Prep> = pairs
         .par_iter()
@@ -1066,12 +1181,36 @@ pub fn align_paired_batch(
     while let (Some(a), Some(b)) = (it.next(), it.next()) {
         hp.push((a, b));
     }
-    pairs
+    drop(it);
+    let mut model = None;
+    let local_cfg;
+    let cfg = if cfg.pair.auto_insert || cfg.pair.auto_orient {
+        let m1: Vec<usize> = preps.iter().step_by(2).map(|p| p.len()).collect();
+        let m2: Vec<usize> = preps.iter().skip(1).step_by(2).map(|p| p.len()).collect();
+        match estimate_pair_model(&cfg.pair, &hp, &m1, &m2) {
+            Some(pm) => {
+                let mut c = cfg.clone();
+                c.pair.orient = pm.orient;
+                c.pair.minins = pm.minins;
+                c.pair.maxins = pm.maxins;
+                c.pair.auto_insert = false;
+                c.pair.auto_orient = false;
+                model = Some(pm);
+                local_cfg = c;
+                &local_cfg
+            }
+            None => cfg,
+        }
+    } else {
+        cfg
+    };
+    let recs = pairs
         .par_iter()
         .zip(preps.par_chunks(2))
         .zip(hp.into_par_iter())
         .flat_map_iter(|(((r1, r2), pp), (h1, h2))| report_paired(idx, cfg, r1, r2, &pp[0], &pp[1], h1, h2, stats))
-        .collect()
+        .collect();
+    (recs, model)
 }
 
 #[cfg(test)]

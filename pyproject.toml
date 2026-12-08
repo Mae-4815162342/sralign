@@ -1,40 +1,74 @@
 [build-system]
-requires = ["maturin>=1.5,<2.0"]
+requires = ["maturin>=1.9,<2.0"]
 build-backend = "maturin"
 
 [project]
 name = "sralign"
-version = "0.2.0"
-description = "Stream reads from SRA/ENA and align them on the fly (minimap2-style aligner in Rust, optional CUDA)"
-readme = "README.md"
-license = { text = "MIT" }
+# single source of truth: the version in Cargo.toml (maturin fills it in)
+dynamic = ["version"]
+description = "Stream reads from SRA/ENA and align them on the fly: minimap2-style short-read aligner in Rust, optional CUDA, no FASTQ on disk"
+readme = { file = "README.md", content-type = "text/markdown" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.9"
 authors = [{ name = "sralign contributors" }]
-keywords = ["bioinformatics", "alignment", "SRA", "ENA", "bowtie2", "CUDA", "NGS"]
+maintainers = [{ name = "Mae-4815162342" }]
+keywords = [
+    "bioinformatics", "alignment", "aligner", "read-mapping", "NGS", "short-reads",
+    "SRA", "ENA", "fastq", "bam", "minimap2", "bowtie2", "CUDA", "GPU",
+]
 classifiers = [
-    "Programming Language :: Rust",
-    "Programming Language :: Python :: Implementation :: CPython",
-    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Environment :: GPU :: NVIDIA CUDA :: 12",
+    "Intended Audience :: Science/Research",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS",
-    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
 ]
+# runtime has no Python dependencies: everything is in the compiled extension
 dependencies = []
 
 [project.optional-dependencies]
-test = ["pytest>=7"]
-bench = ["matplotlib>=3.6", "pysam>=0.21"]
+test = ["pytest>=7", "numpy>=1.21", "pysam>=0.21"]
+bench = ["matplotlib>=3.6", "numpy>=1.21", "pysam>=0.21", "psutil>=5.9"]
 
 [project.scripts]
 sralign = "sralign.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/Mae-4815162342/sralign"
+Repository = "https://github.com/Mae-4815162342/sralign"
+Issues = "https://github.com/Mae-4815162342/sralign/issues"
+Documentation = "https://github.com/Mae-4815162342/sralign/blob/main/docs/ALGORITHM.md"
+Benchmark = "https://github.com/Mae-4815162342/sralign/blob/main/docs/BENCHMARK.md"
 
 [tool.maturin]
+bindings = "pyo3"
 python-source = "python"
 module-name = "sralign._sralign"
-# CUDA support is always compiled in: the driver/NVRTC are loaded at runtime,
-# so the same wheel works with or without a GPU.
+# CUDA support is compiled in on Linux and Windows: the NVIDIA driver and NVRTC are
+# loaded at runtime, so the same wheel works with or without a GPU. On macOS the
+# feature is a no-op (see Cargo.toml).
 features = ["python", "cuda"]
+profile = "release"
 strip = true
+# keep the source distribution small: only what is needed to build the extension
+exclude = [
+    { path = "bench/**/*", format = "sdist" },
+    { path = "docs/**/*", format = "sdist" },
+    { path = "scripts/**/*", format = "sdist" },
+    { path = "examples/**/*", format = "sdist" },
+    { path = "tests/**/*", format = "sdist" },
+    { path = ".github/**/*", format = "sdist" },
+]

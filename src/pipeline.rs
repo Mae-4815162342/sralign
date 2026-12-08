@@ -25,9 +25,12 @@ pub struct Job {
     pub input: InputSpec,
     /// read group ID (usually the run accession); None = no RG tag
     pub read_group: Option<String>,
+    /// sample name for the @RG SM field (defaults to the read-group ID)
+    pub sample: Option<String>,
 }
 
 pub struct RunReport {
+    pub pair_models: Vec<String>,
     pub stats: Arc<Stats>,
     pub seconds: f64,
     pub records: u64,
@@ -53,13 +56,17 @@ pub fn run(
     backend: Option<&dyn DpBackend>,
     command_line: &str,
     progress: bool,
+    max_reads: u64,
 ) -> Result<RunReport> {
     let t0 = Instant::now();
     let net0 = NET_BYTES.load(Ordering::Relaxed);
     let stats = Arc::new(Stats::default());
     let header = Header {
         refs: (0..idx.n_chroms()).map(|c| (idx.names[c].clone(), idx.chrom_len(c))).collect(),
-        read_groups: jobs.iter().filter_map(|j| j.read_group.clone()).map(|r| (r.clone(), r)).collect(),
+        read_groups: jobs
+            .iter()
+            .filter_map(|j| j.read_group.clone().map(|r| (r.clone(), j.sample.clone().unwrap_or(r))))
+            .collect(),
         command_line: command_line.to_string(),
     };
     let writer = AlignmentWriter::new(open_out(out)?, out.format == "bam", out.compression, &header)?;
@@ -75,8 +82,14 @@ pub fn run(
     })?;
 
     let mut last = Instant::now();
+    let mut pair_models: Vec<String> = Vec::new();
+    // reads (single-end) or pairs (paired-end) still allowed; 0 = unlimited
+    let mut budget: Option<u64> = if max_reads > 0 { Some(max_reads) } else { None };
     let mut result: Result<()> = Ok(());
     'jobs: for job in jobs {
+        if budget == Some(0) {
+            break;
+        }
         let mut jcfg = cfg.clone();
         jcfg.read_group = job.read_group.clone();
         // reader stage in its own thread (network + gunzip + parse run ahead of alignment)
@@ -88,6 +101,7 @@ pub fn run(
             }
         };
         log::info!("aligning {} ({:?}-end)", reader.label, reader.layout);
+        let reader_label = reader.label.clone();
         let (btx, brx) = bounded(1);
         let rthread = std::thread::Builder::new().name("reader".into()).spawn(move || -> Result<()> {
             while let Some(b) = reader.next_batch()? {
@@ -97,10 +111,33 @@ pub fn run(
             }
             Ok(())
         })?;
-        for batch in brx {
+        for mut batch in brx {
+            if let Some(b) = budget.as_mut() {
+                let n = batch.len() as u64;
+                if n >= *b {
+                    let keep_pairs = (batch.pairs.len() as u64).min(*b) as usize;
+                    batch.pairs.truncate(keep_pairs);
+                    let keep_single = (*b - keep_pairs as u64).min(batch.singles.len() as u64) as usize;
+                    batch.singles.truncate(keep_single);
+                    *b = 0;
+                } else {
+                    *b -= n;
+                }
+            }
             let mut recs = Vec::new();
             if !batch.pairs.is_empty() {
-                recs.extend(align_paired_batch(idx, &jcfg, &batch.pairs, backend, &stats));
+                let (r, model) = align_paired_batch(idx, &jcfg, &batch.pairs, backend, &stats);
+                recs.extend(r);
+                if let Some(pm) = model {
+                    // freeze the inferred library model for the rest of this run
+                    log::info!("{}: {}", reader_label, pm.describe());
+                    jcfg.pair.orient = pm.orient;
+                    jcfg.pair.minins = pm.minins;
+                    jcfg.pair.maxins = pm.maxins;
+                    jcfg.pair.auto_insert = false;
+                    jcfg.pair.auto_orient = false;
+                    pair_models.push(pm.describe());
+                }
             }
             if !batch.singles.is_empty() {
                 recs.extend(align_unpaired_batch(idx, &jcfg, &batch.singles, backend, &stats));
@@ -115,6 +152,10 @@ pub fn run(
                 let el = t0.elapsed().as_secs_f64();
                 let mb = (NET_BYTES.load(Ordering::Relaxed) - net0) as f64 / 1e6;
                 eprintln!("[sralign] {n} reads aligned, {:.0} reads/s, {mb:.0} MB downloaded ({:.1} MB/s)", n as f64 / el, mb / el);
+            }
+            if budget == Some(0) {
+                // stop downloading: dropping the channel ends the reader thread
+                break;
             }
         }
         match rthread.join() {
@@ -135,5 +176,5 @@ pub fn run(
         Err(_) => return Err(anyhow!("writer thread panicked")),
     };
     result?;
-    Ok(RunReport { stats, seconds: t0.elapsed().as_secs_f64(), records, net_bytes: NET_BYTES.load(Ordering::Relaxed) - net0 })
+    Ok(RunReport { pair_models, stats, seconds: t0.elapsed().as_secs_f64(), records, net_bytes: NET_BYTES.load(Ordering::Relaxed) - net0 })
 }

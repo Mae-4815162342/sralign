@@ -50,6 +50,7 @@ minimap2 est 3 fois plus rapide que bwa et bowtie2 à accuracy égale. L'essenti
 ## 4. MAPQ, paired-end, sortie
 
 - **MAPQ.** Modèle V2 de bowtie2 (meilleur score contre second meilleur, normalisés par `perfect − minsc`).
+- **Modèle de librairie.** Sauf si `-I`, `-X` ou `--fr/--rf/--ff` sont donnés, l'orientation (FR, RF ou FF) et la taille de fragment sont estimées sur le premier batch, comme dans bwa mem. On utilise les paires dont les deux mates ont un seul hit, sur le même chromosome. L'orientation retenue est la majoritaire. La plage concordante va de 0 à `Q3 + 3·IQR` pb, sans descendre sous 500 pb (la valeur par défaut de bowtie2). Le modèle est affiché dans le log, puis gardé pour le reste du run.
 - **Paired-end.** On garde les 8 meilleurs hits par mate et on cherche les paires concordantes (`--fr/--rf/--ff`, `-I/-X`, pas de *dovetail*). Sans paire concordante, on aligne le mate manquant par DP dans la fenêtre de fragment (*mate rescue*). Le MAPQ de paire est plafonné par le meilleur MAPQ non apparié des deux mates. Les paires discordantes et les mates non appariés sont rapportés comme dans bowtie2 (`YT:Z:CP/DP/UP`).
 - **Sortie.** Tags `AS XS NM MD YS YT RG`, BAM en BGZF compressé en parallèle, ou SAM.
 

@@ -6,6 +6,10 @@ rust-version = "1.87"
 license = "MIT"
 description = "Streaming SRA/ENA short-read aligner (minimap2-style minimizer seed-chain-extend) with optional CUDA acceleration"
 readme = "README.md"
+repository = "https://github.com/Mae-4815162342/sralign"
+homepage = "https://github.com/Mae-4815162342/sralign"
+keywords = ["bioinformatics", "alignment", "sra", "minimap2", "cuda"]
+categories = ["science"]
 
 [lib]
 name = "sralign"

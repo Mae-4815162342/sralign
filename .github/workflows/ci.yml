@@ -44,21 +44,3 @@ jobs:
           python -m pip install dist/*.whl
       - name: End-to-end tests
         run: python -m pytest -q tests/python
-
-  wheels:
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: PyO3/maturin-action@v1
-        with:
-          command: build
-          args: --release -o dist
-          manylinux: "2_28"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wheels-${{ matrix.os }}
-          path: dist

@@ -471,7 +471,12 @@ impl BatchReader {
             if let Some(mut ch) = self.child.take() {
                 let st = ch.wait()?;
                 if !st.success() {
-                    bail!("{} exited with status {st}", self.label);
+                    bail!(
+                        "sra-tools failed on {} ({st}). If it printed 'Failed to call external services', \
+                         sra-tools cannot reach NCBI: update sra-tools (>= 3.0), check network/proxy access \
+                         to *.ncbi.nlm.nih.gov (vdb-config --interactive), or use --source ena",
+                        self.label
+                    );
                 }
             }
             return Ok(None);

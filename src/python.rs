@@ -161,9 +161,9 @@ fn parse_input(d: &Bound<'_, PyDict>) -> PyResult<(InputSpec, Option<String>)> {
     local = false, preset = "sensitive".to_string(),
     max_occ = None, max_fail = None, max_ext = None, chain_ratio = None,
     score_min = None, ma = None, mp = None, np = None, rdg = None, rfg = None, max_band = 32,
-    minins = 0, maxins = 500, orientation = "fr".to_string(), no_mixed = false, no_discordant = false,
+    minins = None, maxins = None, orientation = "auto".to_string(), no_mixed = false, no_discordant = false,
     no_unal = false, threads = 0, batch_size = 32768, gpu = "auto".to_string(), device = 0,
-    progress = true, command_line = "sralign".to_string()
+    progress = true, command_line = "sralign".to_string(), max_reads = 0
 ))]
 #[allow(clippy::too_many_arguments)]
 fn align<'py>(
@@ -186,8 +186,8 @@ fn align<'py>(
     rdg: Option<(i32, i32)>,
     rfg: Option<(i32, i32)>,
     max_band: usize,
-    minins: i64,
-    maxins: i64,
+    minins: Option<i64>,
+    maxins: Option<i64>,
     orientation: String,
     no_mixed: bool,
     no_discordant: bool,
@@ -198,6 +198,7 @@ fn align<'py>(
     device: usize,
     progress: bool,
     command_line: String,
+    max_reads: u64,
 ) -> PyResult<Bound<'py, PyDict>> {
     let mut cfg = AlignCfg::new(local, &preset).map_err(PyValueError::new_err)?;
     if let Some(v) = max_occ {
@@ -238,13 +239,17 @@ fn align<'py>(
     }
     sc.rebuild();
     cfg.max_band = max_band.clamp(1, crate::gpu::MAX_W);
-    cfg.pair.minins = minins;
-    cfg.pair.maxins = maxins;
+    // -I / -X / orientation not given: inferred from the first batch of pairs
+    cfg.pair.auto_insert = minins.is_none() && maxins.is_none();
+    cfg.pair.minins = minins.unwrap_or(0);
+    cfg.pair.maxins = maxins.unwrap_or(500);
+    cfg.pair.auto_orient = orientation == "auto";
     cfg.pair.orient = match orientation.as_str() {
+        "auto" => Orientation::FR,
         "fr" => Orientation::FR,
         "rf" => Orientation::RF,
         "ff" => Orientation::FF,
-        _ => return Err(PyValueError::new_err("orientation must be fr, rf or ff")),
+        _ => return Err(PyValueError::new_err("orientation must be auto, fr, rf or ff")),
     };
     cfg.pair.no_mixed = no_mixed;
     cfg.pair.no_discordant = no_discordant;
@@ -255,7 +260,11 @@ fn align<'py>(
     let mut jobs = Vec::new();
     for d in &inputs {
         let (input, read_group) = parse_input(d)?;
-        jobs.push(Job { input, read_group });
+        let sample = match d.get_item("sm")? {
+            Some(v) if !v.is_none() => Some(v.extract::<String>()?),
+            _ => None,
+        };
+        jobs.push(Job { input, read_group, sample });
     }
     let out = OutputSpec { path: output, format, compression: compression.min(9) };
     let idx = index.inner.clone();
@@ -279,7 +288,7 @@ fn align<'py>(
                     },
                 };
                 let bname = backend.as_ref().map(|b| b.name()).unwrap_or_else(|| "CPU".into());
-                let r = pipeline::run(&idx, &cfg, jobs, &out, batch_size.max(1), backend.as_deref(), &command_line, progress)?;
+                let r = pipeline::run(&idx, &cfg, jobs, &out, batch_size.max(1), backend.as_deref(), &command_line, progress, max_reads)?;
                 Ok((r, bname))
             })
         })
@@ -296,6 +305,7 @@ fn align<'py>(
     d.set_item("pairs", g(&s.pairs))?;
     d.set_item("dp_jobs", g(&s.dp_jobs))?;
     d.set_item("backend", bname)?;
+    d.set_item("pair_models", r.pair_models.clone())?;
     Ok(d)
 }
 

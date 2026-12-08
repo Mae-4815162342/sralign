@@ -1,0 +1,161 @@
+# Build wheels + sdist and publish to PyPI when a tag "vX.Y.Z" is pushed.
+#
+# One-time setup (trusted publishing, no token to store):
+#   1. https://pypi.org/manage/account/publishing/ -> "Add a new pending publisher":
+#      project "sralign", owner "Mae-4815162342", repository "sralign",
+#      workflow "release.yml", environment "pypi".
+#   2. GitHub repo -> Settings -> Environments -> New environment "pypi".
+# Then:  git tag v0.2.0 && git push origin v0.2.0
+#
+# The "test-pypi" job publishes to test.pypi.org instead when the workflow is run
+# manually (Actions -> Release -> Run workflow), to try the release first
+# (pending publisher with environment "testpypi" on https://test.pypi.org).
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [x86_64, aarch64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist
+          manylinux: "2_28"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-linux-${{ matrix.target }}
+          path: dist
+
+  musllinux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: x86_64
+          args: --release --out dist
+          manylinux: musllinux_1_2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-musllinux-x86_64
+          path: dist
+
+  macos:
+    runs-on: macos-latest   # Apple Silicon runner; x86_64 is cross-compiled
+    strategy:
+      matrix:
+        target: [aarch64, x86_64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-macos-${{ matrix.target }}
+          path: dist
+
+  # Windows is built on a best-effort basis: a failure here does not block the release.
+  windows:
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: x64
+          args: --release --out dist
+      - name: Smoke test
+        shell: bash
+        run: |
+          python -m pip install dist/*.whl
+          sralign --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-windows-x64
+          path: dist
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist
+
+  # quick check that the Linux wheel installs and works before publishing
+  smoke-test:
+    needs: [linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheels-linux-x86_64
+          path: dist
+      - run: |
+          python -m pip install dist/*.whl pytest numpy pysam
+          sralign --version
+          python -m pytest -q tests/python
+
+  publish:
+    name: Publish to PyPI
+    if: startsWith(github.ref, 'refs/tags/v') && !cancelled() && needs.linux.result == 'success' && needs.musllinux.result == 'success' && needs.macos.result == 'success' && needs.sdist.result == 'success' && needs.smoke-test.result == 'success'
+    needs: [linux, musllinux, macos, windows, sdist, smoke-test]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/sralign
+    permissions:
+      id-token: write   # trusted publishing
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true   # all artifacts: wheels-* and sdist
+          path: dist
+      - run: ls -l dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  test-pypi:
+    name: Publish to TestPyPI (manual run)
+    if: github.event_name == 'workflow_dispatch' && !cancelled() && needs.linux.result == 'success' && needs.macos.result == 'success' && needs.sdist.result == 'success'
+    needs: [linux, musllinux, macos, windows, sdist, smoke-test]
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/sralign
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true   # all artifacts: wheels-* and sdist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
