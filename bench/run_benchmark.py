@@ -8,6 +8,11 @@ Pipelines compared (all write an unsorted BAM):
   wget+fasterq-dump+bowtie2  wget the .sra (kept), fasterq-dump -> FASTQ, bowtie2
   wget+fasterq-dump+bwa      same with bwa mem
   (fasterq-dump|wget+fasterq-dump)+minimap2   same with minimap2 -ax sr
+  aria2c+ALIGNER             aria2c -x 16 -s 16 -k 1M downloads the FASTQ.gz from ENA, then
+                             ALIGNER (bowtie2 | bwa | minimap2) reads them from disk
+  curl-pipe+ALIGNER          no file at all: curl streams the FASTQ.gz into the aligner
+                             through process substitution, e.g.
+                             bwa mem idx <(curl -s R1.fq.gz | pigz -dc) <(curl -s R2.fq.gz | pigz -dc)
 
 Two modes:
   * simulated (default): a genome and reads with ground truth are simulated for each
@@ -25,7 +30,9 @@ BAM; indexes excluded), and accuracy.
     python bench/plot.py /tmp/bench/results.jsonl -o docs/benchmark
 """
 import argparse
+import glob
 import json
+import shlex
 import os
 import shutil
 import signal
@@ -40,8 +47,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
-PIPELINES = ["sralign", "fasterq-dump+bowtie2", "fasterq-dump+bwa", "fasterq-dump+minimap2",
-             "wget+fasterq-dump+bowtie2", "wget+fasterq-dump+bwa", "wget+fasterq-dump+minimap2"]
+ALIGNERS = ["bowtie2", "bwa", "minimap2"]
+PIPELINES = (["sralign"]
+             + [f"curl-pipe+{x}" for x in ALIGNERS]
+             + [f"aria2c+{x}" for x in ALIGNERS]
+             + [f"fasterq-dump+{x}" for x in ALIGNERS]
+             + [f"wget+fasterq-dump+{x}" for x in ALIGNERS])
 
 
 def sh(cmd, **kw):
@@ -101,10 +112,38 @@ def run_monitored(cmd, cwd, env):
 
 # ------------------------------------------------------------------------- commands
 
-def commands(pipe, name, layout, base, idx, threads, real=False):
-    """Shell script for one pipeline. `name` = run/sample name, base = server URL."""
+def commands(pipe, name, layout, base, idx, threads, fq_urls, real=False):
+    """Shell script for one pipeline. `name` = run/sample name, base = server URL,
+    fq_urls = FASTQ.gz URLs of the run (ENA layout: [R1, R2] or [reads])."""
     T = threads
     pe = layout == "pe"
+    aligner_name = pipe.rsplit("+", 1)[1] if "+" in pipe else None
+    if pipe.startswith("curl-pipe"):
+        # stream straight into the aligner: no file is written except the BAM
+        subs = [f"<(curl -sfL {shlex.quote(u)} | pigz -dc)" for u in fq_urls]
+        if aligner_name == "bowtie2":
+            inp = f"-1 {subs[0]} -2 {subs[1]}" if pe else f"-U {subs[0]}"
+            al = f"bowtie2 -p {T} -x {idx['bowtie2']} {inp}"
+        elif aligner_name == "bwa":
+            al = f"bwa mem -v 1 -t {T} {idx['bwa']} {' '.join(subs)}"
+        else:
+            al = f"minimap2 -ax sr -t {T} {idx['minimap2']} {' '.join(subs)}"
+        return f"{al} 2> {aligner_name}.log | samtools view -b -o out.bam -"
+    if pipe.startswith("aria2c"):
+        # multi-connection download of the FASTQ.gz files to disk, then alignment
+        names = [f"{name}_{i + 1}.fastq.gz" for i in range(len(fq_urls))] if pe else [f"{name}.fastq.gz"]
+        listing = "\\n".join(f"{u}\\n  out={n}" for u, n in zip(fq_urls, names))
+        fetch = (f"printf '{listing}\\n' > aria2.txt && "
+                 f"aria2c -q -x 16 -s 16 -k 1M -c -j 2 -d reads -i aria2.txt")
+        files = [f"reads/{n}" for n in names]
+        if aligner_name == "bowtie2":
+            inp = f"-1 {files[0]} -2 {files[1]}" if pe else f"-U {files[0]}"
+            al = f"bowtie2 -p {T} -x {idx['bowtie2']} {inp}"
+        elif aligner_name == "bwa":
+            al = f"bwa mem -v 1 -t {T} {idx['bwa']} {' '.join(files)}"
+        else:
+            al = f"minimap2 -ax sr -t {T} {idx['minimap2']} {' '.join(files)}"
+        return f"{fetch}\n{al} 2> {aligner_name}.log | samtools view -b -o out.bam -\nrm -rf reads aria2.txt"
     defline = "" if real else ("--seq-defline '@$sn/$ri' --qual-defline '+'" if pe else "--seq-defline '@$sn' --qual-defline '+'")
     if real:
         sra_url = f"https://sra-pub-run-odp.s3.amazonaws.com/sra/{name}/{name}"
@@ -190,7 +229,8 @@ def main():
     ap.add_argument("--genome-size", type=int, default=20_000_000)
     ap.add_argument("--reference", default=None, help="use this FASTA instead of a simulated genome (required with --real)")
     ap.add_argument("--threads", type=int, default=os.cpu_count())
-    ap.add_argument("--mbps", type=float, default=20.0, help="bandwidth cap of the emulated SRA/ENA server (MB/s)")
+    ap.add_argument("--mbps", type=float, default=100.0, help="global bandwidth cap of the emulated SRA/ENA server (MB/s)")
+    ap.add_argument("--mbps-per-conn", type=float, default=20.0, help="bandwidth cap per HTTP connection (MB/s)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--real", nargs="*", default=None, metavar="SRR", help="benchmark real runs (format ACC:se or ACC:pe)")
     ap.add_argument("--repeats", type=int, default=1)
@@ -214,6 +254,11 @@ def main():
         if not os.path.exists(ref):
             sh(f"{sys.executable} {ROOT}/scripts/simulate.py genome --size {a.genome_size} --chroms 4 -o {ref}")
     idx, idx_times = build_indexes(ref, a.workdir, a.threads, pipes)
+    # warm the page cache with every index so that no tool pays a cold start in the timings
+    for f in glob.glob(os.path.join(a.workdir, "idx", "*")):
+        with open(f, "rb") as fh:
+            while fh.read(1 << 24):
+                pass
     with open(os.path.join(a.workdir, "index_times.json"), "w") as fh:
         json.dump(idx_times, fh)
 
@@ -222,7 +267,8 @@ def main():
     server = None
     if a.real is None:
         server = subprocess.Popen([sys.executable, os.path.join(HERE, "throttled_server.py"), "--dir", data_dir,
-                                   "--port", str(a.port), "--mbps", str(a.mbps)], start_new_session=True)
+                                   "--port", str(a.port), "--mbps", str(a.mbps),
+                                   "--mbps-per-conn", str(a.mbps_per_conn)], start_new_session=True)
         time.sleep(1)
     base = f"http://127.0.0.1:{a.port}"
     from evaluate import evaluate  # noqa: E402
@@ -240,15 +286,20 @@ def main():
                 fq_bytes = sum(os.path.getsize(f"{data_dir}/{f}") for f in os.listdir(data_dir)
                                if f.startswith(name + ("_" if layout == "pe" else ".")) and f.endswith(".fastq.gz"))
                 sra_bytes = os.path.getsize(f"{data_dir}/{name}.sra")
+                fq_urls = ([f"{base}/{name}_1.fastq.gz", f"{base}/{name}_2.fastq.gz"] if layout == "pe"
+                           else [f"{base}/{name}.fastq.gz"])
             else:
                 fq_bytes = sra_bytes = None
+                info = json.loads(subprocess.check_output(["sralign", "resolve", name, "--json"]))[0]
+                fq_urls = info["urls"]
+                fq_bytes = info.get("bytes")
             ref_bam = None
             for pipe in pipes:
                 for rep in range(a.repeats):
                     wd = os.path.join(a.workdir, "runs", f"{name}_{pipe}_{rep}")
                     shutil.rmtree(wd, ignore_errors=True)
                     os.makedirs(wd)
-                    cmd = commands(pipe, name, layout, base, idx, a.threads, real=a.real is not None)
+                    cmd = commands(pipe, name, layout, base, idx, a.threads, fq_urls, real=a.real is not None)
                     print(f"[bench] {layout} {name} {pipe} (rep {rep})", file=sys.stderr, flush=True)
                     try:
                         wall, rss, disk = run_monitored(cmd, wd, env)
@@ -258,7 +309,8 @@ def main():
                     rec = {"layout": layout, "dataset": name, "n": n, "pipeline": pipe, "rep": rep,
                            "fastq_gz_bytes": fq_bytes, "sra_bytes": sra_bytes, "wall_s": wall,
                            "peak_rss_bytes": rss, "peak_disk_bytes": disk, "threads": a.threads,
-                           "mbps": a.mbps if a.real is None else None}
+                           "mbps": a.mbps if a.real is None else None,
+                           "mbps_per_conn": a.mbps_per_conn if a.real is None else None}
                     bam = os.path.join(wd, "out.bam")
                     rec["bam_bytes"] = os.path.getsize(bam)
                     if a.real is None:

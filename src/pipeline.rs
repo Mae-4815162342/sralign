@@ -83,13 +83,12 @@ pub fn run(
 
     let mut last = Instant::now();
     let mut pair_models: Vec<String> = Vec::new();
-    // reads (single-end) or pairs (paired-end) still allowed; 0 = unlimited
-    let mut budget: Option<u64> = if max_reads > 0 { Some(max_reads) } else { None };
+    // reads (single-end) or pairs (paired-end) still allowed for the current input
+    // (run / file / pair of files); 0 = unlimited
+    let mut budget: Option<u64>;
     let mut result: Result<()> = Ok(());
     'jobs: for job in jobs {
-        if budget == Some(0) {
-            break;
-        }
+        budget = if max_reads > 0 { Some(max_reads) } else { None };
         let mut jcfg = cfg.clone();
         jcfg.read_group = job.read_group.clone();
         // reader stage in its own thread (network + gunzip + parse run ahead of alignment)

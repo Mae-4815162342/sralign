@@ -1,31 +1,31 @@
-"""Tests de bout en bout sur VOS données : un vrai run SRA/ENA et un vrai génome de référence.
+"""End-to-end tests on YOUR data: a real SRA/ENA run and a real reference genome.
 
-Il suffit de modifier les deux lignes du bloc « À MODIFIER » ci-dessous (ou de passer par
-des variables d'environnement), puis de lancer :
+Just edit the two lines of the "EDIT HERE" block below (or use environment variables),
+then run:
 
-    pip install sralign pytest pysam          # + minimap2 / sra-tools facultatifs
+    pip install sralign pytest pysam          # + minimap2 / sra-tools, optional
     pytest tests/real_data -v
 
-ou, sans toucher au fichier :
+or, without touching the file:
 
     SRALIGN_TEST_ACCESSION=SRR390728 \\
     SRALIGN_TEST_REFERENCE=/data/GRCh38.fa.gz \\
     pytest tests/real_data -v
 
-Ce qui est testé (seuls les MAX_READS premiers reads/paires sont téléchargés) :
-  1. le génome se télécharge (si c'est une URL) et s'indexe ; l'index est mis en cache ;
-  2. l'accession se résout (runs, layout single/paired, URLs FASTQ) ;
-  3. l'alignement en streaming produit un BAM valide (en-tête, @RG, nombre de records) ;
-  4. le taux d'alignement dépasse MIN_ALIGNMENT_RATE ;
-  5. la cohérence single-end / paired-end (flags, mates, paires concordantes, TLEN) ;
-     l'orientation et la taille de fragment de la librairie sont affichées (pytest -s) ;
-  6. les tags (AS, NM, MD, YT) et les MAPQ sont plausibles ;
-  7. aucun FASTQ n'est écrit sur le disque ;
-  8. [si minimap2 est installé] accord des positions avec minimap2 sur les mêmes reads ;
-  9. [si sra-tools est installé] même layout et même taux d'alignement via fastq-dump ;
- 10. [si un GPU CUDA est disponible] résultats identiques GPU / CPU.
+What is tested (only the first MAX_READS reads/pairs are downloaded):
+  1. the genome is downloaded (if it is a URL) and indexed; the index is cached;
+  2. the accession is resolved (runs, single/paired layout, FASTQ URLs);
+  3. streaming alignment produces a valid BAM (header, @RG, number of records);
+  4. the alignment rate exceeds MIN_ALIGNMENT_RATE;
+  5. single-end / paired-end consistency (flags, mates, concordant pairs, TLEN);
+     the library orientation and fragment size are printed (pytest -s);
+  6. tags (AS, NM, MD, YT) and MAPQs are plausible;
+  7. no FASTQ is written to disk;
+  8. [if minimap2 is installed] positions agree with minimap2 on the same reads;
+  9. [if sra-tools is installed] same layout and alignment rate through fastq-dump;
+ 10. [if a CUDA GPU is available] identical GPU / CPU results.
 
-Ces tests ont besoin du réseau ; ils ne tournent pas dans la CI GitHub.
+These tests need network access; they do not run in GitHub CI.
 """
 import gzip
 import json
@@ -49,20 +49,20 @@ except ImportError:
     _missing.append("sralign")
 if _missing:
     pytest.fail(
-        f"module(s) introuvable(s) pour {sys.executable} : {', '.join(_missing)}\n"
-        f"  installez-les avec ce même Python :\n"
+        f"module(s) not found for {sys.executable}: {', '.join(_missing)}\n"
+        f"  install them with this same Python:\n"
         f"    {sys.executable} -m pip install pysam pytest\n"
-        f"    {sys.executable} -m pip install .        # depuis la racine du dépôt (compile sralign)\n"
-        f"  puis lancez : {sys.executable} -m pytest tests/real_data -v",
+        f"    {sys.executable} -m pip install .        # from the repository root (builds sralign)\n"
+        f"  then run: {sys.executable} -m pytest tests/real_data -v",
         pytrace=False,
     )
 
-# ============================== À MODIFIER ==============================
-# Accession SRA/ENA : un run (SRR/ERR/DRR) ou une expérience/échantillon/projet
-# (SRX, SRS, SRP, PRJNA...) ; dans ce dernier cas, le premier run est testé.
+# ============================== EDIT HERE ===============================
+# SRA/ENA accession: a run (SRR/ERR/DRR) or an experiment/sample/project
+# (SRX, SRS, SRP, PRJNA...); in the latter case, the first run is tested.
 SRA_ACCESSION = os.environ.get("SRALIGN_TEST_ACCESSION", "SRR2584863")
 
-# Génome de référence : chemin local ou URL (http/https/ftp), FASTA brut ou .gz.
+# Reference genome: local path or URL (http/https/ftp), plain FASTA or .gz.
 REFERENCE = os.environ.get(
     "SRALIGN_TEST_REFERENCE",
     "https://ftp.ncbi.nlm.nih.gov/genomes/all/GCA/000/017/985/GCA_000017985.1_ASM1798v1/"
@@ -70,15 +70,15 @@ REFERENCE = os.environ.get(
 )
 # ========================================================================
 
-# Réglages facultatifs
-MAX_READS = int(os.environ.get("SRALIGN_TEST_MAX_READS", "20000"))  # reads (SE) ou paires (PE)
+# Optional settings
+MAX_READS = int(os.environ.get("SRALIGN_TEST_MAX_READS", "20000"))  # reads (SE) or pairs (PE)
 MIN_ALIGNMENT_RATE = float(os.environ.get("SRALIGN_TEST_MIN_RATE", "0.80"))
 MIN_PROPER_PAIR_RATE = float(os.environ.get("SRALIGN_TEST_MIN_PROPER", "0.70"))
 MIN_AGREEMENT = float(os.environ.get("SRALIGN_TEST_MIN_AGREEMENT", "0.95"))
 SOURCE = os.environ.get("SRALIGN_TEST_SOURCE", "auto")  # auto | ena | sra-tools
-THREADS = int(os.environ.get("SRALIGN_TEST_THREADS", "0"))  # 0 = tous les cœurs
+THREADS = int(os.environ.get("SRALIGN_TEST_THREADS", "0"))  # 0 = all cores
 CACHE_DIR = os.path.expanduser(os.environ.get("SRALIGN_TEST_CACHE", "~/.cache/sralign-tests"))
-ENA_BASE = os.environ.get("SRALIGN_TEST_ENA_BASE")  # usage interne (miroir / tests hors ligne)
+ENA_BASE = os.environ.get("SRALIGN_TEST_ENA_BASE")  # internal use (mirror / offline tests)
 
 pytestmark = pytest.mark.real_data
 
@@ -155,7 +155,7 @@ def reference():
         if not os.path.exists(dest):
             _download(REFERENCE, dest)
         return dest
-    assert os.path.exists(REFERENCE), f"génome de référence introuvable : {REFERENCE}"
+    assert os.path.exists(REFERENCE), f"reference genome not found: {REFERENCE}"
     return REFERENCE
 
 
@@ -209,11 +209,11 @@ def test_reference_index(index):
 
 
 def test_resolve_accession(runs):
-    assert len(runs) >= 1, f"aucun run trouvé pour {SRA_ACCESSION}"
+    assert len(runs) >= 1, f"no run found for {SRA_ACCESSION}"
     for r in runs:
         assert r["layout"] in ("single", "paired")
         if SOURCE != "sra-tools":
-            assert r["urls"], f"{r['run']} : pas de FASTQ à l'ENA (essayez SRALIGN_TEST_SOURCE=sra-tools)"
+            assert r["urls"], f"{r['run']}: no FASTQ at ENA (try SRALIGN_TEST_SOURCE=sra-tools)"
         if r["layout"] == "paired" and r["urls"]:
             assert len(r["urls"]) == 2
 
@@ -236,8 +236,8 @@ def test_bam_is_valid(alignment, records, index, run):
 def test_alignment_rate(records):
     _, recs = records
     rate = sum(not r.is_unmapped for r in recs) / len(recs)
-    print(f"taux d'alignement : {rate:.2%}")
-    assert rate >= MIN_ALIGNMENT_RATE, f"taux d'alignement {rate:.2%} < {MIN_ALIGNMENT_RATE:.0%}"
+    print(f"alignment rate: {rate:.2%}")
+    assert rate >= MIN_ALIGNMENT_RATE, f"alignment rate {rate:.2%} < {MIN_ALIGNMENT_RATE:.0%}"
 
 
 def test_layout_consistency(records, run):
@@ -251,7 +251,7 @@ def test_layout_consistency(records, run):
     _print_library_diagnostic(recs)
     both, proper = 0, 0
     for a, b in zip(recs[0::2], recs[1::2]):
-        assert a.query_name == b.query_name, "les mates doivent être consécutifs"
+        assert a.query_name == b.query_name, "mates must be consecutive"
         assert a.is_read1 and b.is_read2
         if not a.is_unmapped and not b.is_unmapped:
             both += 1
@@ -262,7 +262,7 @@ def test_layout_consistency(records, run):
                 assert a.reference_name == b.reference_name
                 assert a.get_tag("YT") == "CP"
     rate = proper / max(both, 1)
-    print(f"paires concordantes : {rate:.2%} des paires alignées")
+    print(f"concordant pairs: {rate:.2%} of aligned pairs")
     assert rate >= MIN_PROPER_PAIR_RATE
 
 
@@ -285,8 +285,8 @@ def _print_library_diagnostic(recs):
     if frags:
         frags.sort()
         q = lambda f: frags[int((len(frags) - 1) * f)]
-        print(f"paires MAPQ>=10 même chromosome : {len(frags)} ; orientations {orient} ; "
-              f"fragment médian {q(0.5)} pb (Q1 {q(0.25)}, Q3 {q(0.75)}, P95 {q(0.95)})")
+        print(f"MAPQ>=10 pairs on the same chromosome: {len(frags)}; orientations {orient}; "
+              f"median fragment {q(0.5)} bp (Q1 {q(0.25)}, Q3 {q(0.75)}, P95 {q(0.95)})")
 
 
 def test_tags_and_mapq(records):
@@ -301,7 +301,7 @@ def test_tags_and_mapq(records):
         if r.has_tag("XS"):
             assert r.get_tag("XS") <= r.get_tag("AS") or r.is_paired
     q10 = sum(r.mapping_quality >= 10 for r in mapped) / len(mapped)
-    print(f"MAPQ >= 10 : {q10:.2%} des reads alignés")
+    print(f"MAPQ >= 10: {q10:.2%} of aligned reads")
 
 
 def test_no_fastq_written(alignment):
@@ -310,10 +310,10 @@ def test_no_fastq_written(alignment):
     assert files == sorted([os.path.basename(out), os.path.basename(out) + ".json"]), files
 
 
-@pytest.mark.skipif(shutil.which("minimap2") is None, reason="minimap2 non installé")
+@pytest.mark.skipif(shutil.which("minimap2") is None, reason="minimap2 not installed")
 def test_agreement_with_minimap2(alignment, run, reference, workdir):
     if not run["urls"]:
-        pytest.skip("pas d'URL FASTQ à l'ENA pour ce run")
+        pytest.skip("no FASTQ URL at ENA for this run")
     d = workdir / "minimap2"
     d.mkdir(exist_ok=True)
     fqs = []
@@ -326,28 +326,28 @@ def test_agreement_with_minimap2(alignment, run, reference, workdir):
         _run(["minimap2", "-ax", "sr", "-t", str(max(THREADS, 2)), reference, *fqs], stdout=out, stderr=subprocess.DEVNULL)
     ours, theirs = _primary(alignment[0]), _primary(sam)
     common = [k for k in ours if k in theirs and ours[k][3] >= 10 and theirs[k][3] >= 10]
-    assert len(common) > 0.3 * len(ours), "trop peu de reads alignés avec confiance par les deux outils"
+    assert len(common) > 0.3 * len(ours), "too few reads confidently aligned by both tools"
     agree = sum(
         ours[k][0] == theirs[k][0] and ours[k][1] == theirs[k][1] and abs(ours[k][2] - theirs[k][2]) <= 20
         for k in common
     )
     rate = agree / len(common)
-    print(f"accord avec minimap2 : {rate:.2%} sur {len(common)} reads (MAPQ >= 10 des deux côtés)")
+    print(f"agreement with minimap2: {rate:.2%} over {len(common)} reads (MAPQ >= 10 on both sides)")
     assert rate >= MIN_AGREEMENT
 
 
-@pytest.mark.skipif(shutil.which("fastq-dump") is None, reason="sra-tools (fastq-dump) non installé")
+@pytest.mark.skipif(shutil.which("fastq-dump") is None, reason="sra-tools (fastq-dump) not installed")
 def test_sra_tools_source(index, run, workdir, records):
     if not re.match(r"^[SED]RR\d+$", run["run"]):
-        pytest.skip("run non NCBI")
+        pytest.skip("not an NCBI run")
     # first check that sra-tools itself can reach NCBI from this machine
     probe = subprocess.run(["fastq-dump", "-X", "1", "--stdout", run["run"]], capture_output=True, text=True, timeout=300)
     if probe.returncode != 0 or not probe.stdout.startswith("@"):
         msg = (probe.stderr or probe.stdout).strip().splitlines()
         pytest.skip(
-            "fastq-dump ne peut pas récupérer ce run depuis cette machine "
-            f"({msg[-1] if msg else 'code ' + str(probe.returncode)}) : mettez sra-tools à jour (>= 3.0) "
-            "ou vérifiez l'accès réseau au NCBI (vdb-config --interactive)"
+            "fastq-dump cannot fetch this run from this machine "
+            f"({msg[-1] if msg else 'code ' + str(probe.returncode)}): update sra-tools (>= 3.0) "
+            "or check network access to NCBI (vdb-config --interactive)"
         )
     out = str(workdir / "sratools" / "out.bam")
     os.makedirs(os.path.dirname(out))
@@ -357,7 +357,7 @@ def test_sra_tools_source(index, run, workdir, records):
     with pysam.AlignmentFile(out, "rb") as fh:
         recs = list(fh)
     assert recs
-    assert any(r.is_paired for r in recs) == (run["layout"] == "paired"), "layout détecté différent de l'ENA"
+    assert any(r.is_paired for r in recs) == (run["layout"] == "paired"), "detected layout differs from ENA"
     rate = sum(not r.is_unmapped for r in recs) / len(recs)
     _, ena_recs = records
     ena_rate = sum(not r.is_unmapped for r in ena_recs) / len(ena_recs)
@@ -367,7 +367,7 @@ def test_sra_tools_source(index, run, workdir, records):
 def test_gpu_matches_cpu(index, run, workdir, alignment):
     ok, msg = sralign.gpu_probe(sralign.Index(index))
     if not ok:
-        pytest.skip(f"pas de GPU CUDA : {msg}")
+        pytest.skip(f"no CUDA GPU: {msg}")
     out = str(workdir / "gpu" / "out.bam")
     os.makedirs(os.path.dirname(out))
     report = _align_cli(index, run["run"], out, "--gpu", "on")

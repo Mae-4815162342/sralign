@@ -1,32 +1,31 @@
 #!/usr/bin/env python3
-"""Aligner avec sralign toutes les données locales d'un dossier.
+"""Align every local dataset of a folder with sralign.
 
-Exemples
+Examples
 --------
-    # tous les FASTQ d'un dossier contre un génome (l'index est construit au premier lancement)
+    # all FASTQ files of a folder against a genome (the index is built on first use)
     python align_local.py -r genome.fa.gz -i fastq/ -o bams/ -t 16
 
-    # avec un index déjà construit, BAM triés + indexés (samtools requis), options sralign en plus
+    # with a prebuilt index, sorted + indexed BAMs (samtools required), extra sralign options
     python align_local.py -x genome.sri -i fastq/ -o bams/ --sort -- --very-sensitive -X 800
 
-    # quelques fichiers précis, pour voir ce qui serait fait
+    # a few specific files, just to see what would be done
     python align_local.py -r genome.fa -i run1_R1.fq.gz run1_R2.fq.gz run2.fq.gz --dry-run
 
-Ce qui est reconnu dans --input (fichiers ou dossiers, parcourus récursivement avec --recursive) :
-  * FASTQ simples ou compressés : .fastq .fq .fastq.gz .fq.gz
-  * paires R1/R2, quel que soit le style de nommage :
+Recognised in --input (files or folders, searched recursively with --recursive):
+  * plain or compressed FASTQ: .fastq .fq .fastq.gz .fq.gz
+  * R1/R2 pairs, whatever the naming style:
       sample_R1.fastq.gz / sample_R2.fastq.gz      sample_1.fq / sample_2.fq
       sample_S1_L001_R1_001.fastq.gz (Illumina)    sample.R1.fq.gz, sample-1.fq.gz ...
-    un fichier sans partenaire est traité en single-end ;
-  * fichiers .sra déjà téléchargés (décodés à la volée par fastq-dump, sra-tools requis) ;
-  * --interleaved : les FASTQ contiennent les deux mates à la suite.
-  Plusieurs lignes de séquençage d'un même échantillon (L001, L002...) sont fusionnées dans
-  un seul BAM, avec un @RG par ligne, sauf avec --no-merge-lanes.
+    a file without a mate is aligned as single-end;
+  * already downloaded .sra files (decoded on the fly by fastq-dump, sra-tools required);
+  * --interleaved: the FASTQ files contain both mates one after the other.
+  Several sequencing lanes of the same sample (L001, L002...) are merged into a single
+  BAM, with one @RG per lane, unless --no-merge-lanes is given.
 
-Sorties dans --outdir : <échantillon>.bam (+ .bai si --sort), <échantillon>.log,
-<échantillon>.json (métriques), et summary.tsv qui récapitule tous les échantillons.
-Les échantillons dont le BAM existe déjà sont sautés (relance possible après interruption),
-sauf avec --force.
+Outputs in --outdir: <sample>.bam (+ .bai with --sort), <sample>.log, <sample>.json
+(metrics), and summary.tsv summarising all samples. Samples whose BAM already exists are
+skipped (so the script can be restarted after an interruption), unless --force is given.
 """
 import argparse
 import glob
@@ -70,9 +69,9 @@ def collect_files(inputs, recursive):
         elif os.path.isfile(inp):
             files.append(os.path.abspath(inp))
         else:
-            sys.exit(f"erreur : {inp} introuvable")
+            sys.exit(f"error: {inp} not found")
     if not files:
-        sys.exit("erreur : aucun fichier FASTQ ou .sra trouvé dans --input")
+        sys.exit("error: no FASTQ or .sra file found in --input")
     return list(OrderedDict.fromkeys(files))
 
 
@@ -109,7 +108,7 @@ def group_samples(files, interleaved, merge_lanes):
     for name, units in samples.items():
         kinds = {u["type"] for u in units}
         if len(kinds) > 1 and "sra" not in kinds:
-            log(f"attention : {name} mélange {sorted(kinds)} ; chaque fichier sera aligné selon son propre layout")
+            log(f"warning: {name} mixes {sorted(kinds)}; each file will be aligned with its own layout")
     return samples
 
 
@@ -154,7 +153,7 @@ def run_sample(name, units, args, index):
     metrics = os.path.join(args.outdir, f"{name}.json")
     logf = os.path.join(args.outdir, f"{name}.log")
     if os.path.exists(out) and not args.force:
-        log(f"{name} : {out} existe déjà, sauté (--force pour refaire)")
+        log(f"{name}: {out} already exists, skipped (--force to redo)")
         return load_summary(name, units, out, metrics, None)
     sort = args.sort
     units_by_type = OrderedDict()
@@ -163,7 +162,7 @@ def run_sample(name, units, args, index):
     if len(units_by_type) > 1:
         # mixed layouts: align each layout separately then merge with samtools
         if not shutil.which("samtools"):
-            log(f"{name} : layouts mélangés et samtools absent ; seul le premier layout est aligné")
+            log(f"{name}: mixed layouts and no samtools; only the first layout is aligned")
             units_by_type = OrderedDict([next(iter(units_by_type.items()))])
     parts = []
     t0 = time.time()
@@ -175,7 +174,7 @@ def run_sample(name, units, args, index):
             pretty = " ".join(shlex.quote(c) for c in cmd)
             if sort:
                 pretty += f" | samtools sort -@ {max(1, args.threads // 4 or 1)} -m {args.sort_mem} -o {shlex.quote(part)} -"
-            log(f"{name} : {pretty}")
+            log(f"{name}: {pretty}")
             lf.write(pretty + "\n")
             lf.flush()
             if args.dry_run:
@@ -193,7 +192,7 @@ def run_sample(name, units, args, index):
             if rc != 0:
                 for f in glob.glob(tmp + "*"):
                     os.remove(f)
-                log(f"{name} : ÉCHEC (code {rc}), voir {logf}")
+                log(f"{name}: FAILED (code {rc}), see {logf}")
                 return {"sample": name, "status": f"failed ({rc})", "log": logf}
             os.replace(tmp, part)
             parts.append((part, met))
@@ -257,65 +256,65 @@ def load_summary(name, units, out, metrics, seconds):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ref = ap.add_mutually_exclusive_group(required=True)
-    ref.add_argument("-r", "--reference", help="génome de référence FASTA (.gz accepté) ; l'index est construit si besoin")
-    ref.add_argument("-x", "--index", help="index sralign déjà construit (.sri)")
-    ap.add_argument("-i", "--input", nargs="+", required=True, help="fichiers et/ou dossiers de FASTQ / .sra")
-    ap.add_argument("-o", "--outdir", default="sralign_out", help="dossier de sortie (défaut : sralign_out)")
+    ref.add_argument("-r", "--reference", help="reference genome FASTA (.gz accepted); the index is built if needed")
+    ref.add_argument("-x", "--index", help="prebuilt sralign index (.sri)")
+    ap.add_argument("-i", "--input", nargs="+", required=True, help="FASTQ / .sra files and/or folders")
+    ap.add_argument("-o", "--outdir", default="sralign_out", help="output folder (default: sralign_out)")
     ap.add_argument("-t", "--threads", type=int, default=os.cpu_count() or 4)
-    ap.add_argument("--recursive", action="store_true", help="parcourir les sous-dossiers")
-    ap.add_argument("--interleaved", action="store_true", help="FASTQ entrelacés (mates consécutifs)")
+    ap.add_argument("--recursive", action="store_true", help="search subfolders")
+    ap.add_argument("--interleaved", action="store_true", help="interleaved FASTQ (mates one after the other)")
     ap.add_argument("--no-merge-lanes", dest="merge_lanes", action="store_false",
-                    help="un BAM par ligne de séquençage (L001, L002...) au lieu d'un par échantillon")
-    ap.add_argument("--sort", action="store_true", help="trier par coordonnées et indexer (.bai) avec samtools")
-    ap.add_argument("--sort-mem", default="768M", help="mémoire par thread pour samtools sort (défaut 768M)")
-    ap.add_argument("--index-dir", default=None, help="où écrire l'index construit (défaut : à côté du génome)")
-    ap.add_argument("--force", action="store_true", help="refaire les échantillons déjà alignés")
-    ap.add_argument("--dry-run", action="store_true", help="afficher les commandes sans les lancer")
+                    help="one BAM per sequencing lane (L001, L002...) instead of one per sample")
+    ap.add_argument("--sort", action="store_true", help="coordinate-sort and index (.bai) with samtools")
+    ap.add_argument("--sort-mem", default="768M", help="memory per thread for samtools sort (default 768M)")
+    ap.add_argument("--index-dir", default=None, help="where to write the built index (default: next to the genome)")
+    ap.add_argument("--force", action="store_true", help="redo samples that are already aligned")
+    ap.add_argument("--dry-run", action="store_true", help="print the commands without running them")
     ap.add_argument("extra", nargs=argparse.REMAINDER,
-                    help="après '--' : options passées telles quelles à 'sralign align' (ex. -- --local -X 800)")
+                    help="after '--': options passed as is to 'sralign align' (e.g. -- --local -X 800)")
     args = ap.parse_args()
     args.extra = [a for a in args.extra if a != "--"]
 
     if not shutil.which("sralign"):
-        sys.exit("erreur : la commande 'sralign' est introuvable (pip install sralign, ou pip install . dans le dépôt)")
+        sys.exit("error: the 'sralign' command was not found (pip install sralign, or pip install . in the repository)")
     if args.sort and not shutil.which("samtools"):
-        sys.exit("erreur : --sort demande samtools dans le PATH")
+        sys.exit("error: --sort requires samtools in the PATH")
     SUPPORTED.update(sralign_supports("--read-group", "--sample", "--metrics"))
     if "--metrics" not in SUPPORTED:
-        sys.exit("erreur : la commande 'sralign' trouvée dans le PATH ne répond pas correctement "
+        sys.exit("error: the 'sralign' command found in the PATH does not respond correctly "
                  f"({shutil.which('sralign')})")
     missing = {"--read-group", "--sample"} - SUPPORTED
     if missing:
-        log(f"attention : le sralign installé ({shutil.which('sralign')}) est trop ancien et ne connaît pas "
-            f"{' '.join(sorted(missing))} : les BAM n'auront pas de @RG par échantillon/ligne. "
-            "Réinstallez sralign depuis la dernière version du dépôt (python3 -m pip install -e .).")
+        log(f"warning: the installed sralign ({shutil.which('sralign')}) is too old and does not know "
+            f"{' '.join(sorted(missing))}: BAMs will not have one @RG per sample/lane. "
+            "Reinstall sralign from the latest version of the repository (python3 -m pip install -e .).")
 
     files = collect_files(args.input, args.recursive)
     samples = group_samples(files, args.interleaved, args.merge_lanes)
     if any(u["type"] == "sra" for us in samples.values() for u in us) and not shutil.which("fastq-dump"):
-        sys.exit("erreur : des fichiers .sra ont été trouvés mais fastq-dump (sra-tools) est absent")
-    log(f"{len(files)} fichier(s), {len(samples)} échantillon(s) :")
+        sys.exit("error: .sra files were found but fastq-dump (sra-tools) is missing")
+    log(f"{len(files)} file(s), {len(samples)} sample(s):")
     for name, units in samples.items():
         desc = ", ".join(
             f"{u['type']}[{os.path.basename(u['r1'])}" + (f" + {os.path.basename(u['r2'])}" if u.get("r2") else "") + "]"
             for u in units
         )
-        log(f"  {name} : {desc}")
+        log(f"  {name}: {desc}")
 
     # index
     if args.index:
         index = args.index
         if not os.path.exists(index):
-            sys.exit(f"erreur : index {index} introuvable")
+            sys.exit(f"error: index {index} not found")
     else:
         if not os.path.exists(args.reference):
-            sys.exit(f"erreur : génome {args.reference} introuvable")
+            sys.exit(f"error: genome {args.reference} not found")
         stem = re.sub(r"\.(fa|fasta|fna)(\.gz)?$", "", os.path.basename(args.reference))
         index = os.path.join(args.index_dir or os.path.dirname(os.path.abspath(args.reference)), stem + ".sri")
         if os.path.exists(index) and os.path.getmtime(index) >= os.path.getmtime(args.reference):
-            log(f"index existant réutilisé : {index}")
+            log(f"reusing existing index: {index}")
         else:
-            log(f"construction de l'index {index}")
+            log(f"building index {index}")
             if not args.dry_run:
                 subprocess.run(["sralign", "index", args.reference, "-o", index], check=True)
 
@@ -332,10 +331,10 @@ def main():
         fh.write("\t".join(cols) + "\n")
         for r in rows:
             fh.write("\t".join("" if r.get(c) is None else str(r.get(c)) for c in cols) + "\n")
-    log(f"récapitulatif : {summary}")
+    log(f"summary: {summary}")
     w = max(len(r["sample"]) for r in rows)
     for r in rows:
-        extra = f"aligné {r['alignment_rate']}%" if r.get("alignment_rate") is not None else ""
+        extra = f"aligned {r['alignment_rate']}%" if r.get("alignment_rate") is not None else ""
         if r.get("concordant_rate") is not None:
             extra += f", concordant {r['concordant_rate']}%"
         log(f"  {r['sample']:<{w}}  {r['status']:<10} {extra}")

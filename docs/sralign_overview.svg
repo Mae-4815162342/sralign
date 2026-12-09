@@ -1,0 +1,174 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 760" width="1240" height="760" font-family="Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#444"/>
+    </marker>
+    <style>
+      .title { font-size: 15px; font-weight: bold; fill: #222; }
+      .h { font-size: 13px; font-weight: bold; fill: #222; }
+      .t { font-size: 12px; fill: #333; }
+      .s { font-size: 11px; fill: #555; }
+      .code { font-size: 11px; font-family: Menlo, Consolas, monospace; fill: #333; }
+      .lane { font-size: 12px; font-weight: bold; fill: #666; letter-spacing: 1px; }
+      .arrow { stroke: #444; stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+      .dash { stroke: #888; stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1240" height="760" fill="#ffffff"/>
+  <text x="620" y="30" text-anchor="middle" class="title" style="font-size:19px">How sralign works</text>
+
+  <!-- ===================== index building (top band) ===================== -->
+  <rect x="20" y="50" width="1200" height="96" rx="10" fill="#f6f6f6" stroke="#ddd"/>
+  <text x="34" y="70" class="lane">ONCE PER GENOME</text>
+  <rect x="40" y="80" width="190" height="52" rx="7" fill="#fff" stroke="#999"/>
+  <text x="135" y="102" text-anchor="middle" class="h">Reference genome</text>
+  <text x="135" y="120" text-anchor="middle" class="s">FASTA / FASTA.gz</text>
+  <line x1="230" y1="106" x2="300" y2="106" class="arrow"/>
+  <rect x="300" y="80" width="400" height="52" rx="7" fill="#fff4e0" stroke="#e0a040"/>
+  <text x="500" y="100" text-anchor="middle" class="code" style="font-weight:bold">sralign index genome.fa -o genome.sri</text>
+  <text x="500" y="119" text-anchor="middle" class="s">(w,k)-minimizers (k=21, w=11) → bucketed hash table + 4-bit reference</text>
+  <line x1="700" y1="106" x2="770" y2="106" class="arrow"/>
+  <rect x="770" y="80" width="210" height="52" rx="7" fill="#fff" stroke="#999"/>
+  <text x="875" y="102" text-anchor="middle" class="h">genome.sri</text>
+  <text x="875" y="120" text-anchor="middle" class="s">single file, memory-mapped</text>
+  <text x="1000" y="112" class="s">loaded once, shared by all</text>
+  <text x="1000" y="126" class="s">threads and the GPU</text>
+
+  <!-- ===================== lanes ===================== -->
+  <text x="125" y="176" text-anchor="middle" class="lane">1. INPUTS</text>
+  <text x="405" y="176" text-anchor="middle" class="lane">2. READER THREADS</text>
+  <text x="700" y="176" text-anchor="middle" class="lane">3. ALIGNER (threads + optional GPU)</text>
+  <text x="1085" y="176" text-anchor="middle" class="lane">4. OUTPUTS</text>
+
+  <!-- ===================== inputs ===================== -->
+  <rect x="20" y="190" width="210" height="80" rx="7" fill="#e8f1fb" stroke="#4a86c5"/>
+  <text x="125" y="210" text-anchor="middle" class="h">SRA / ENA accessions</text>
+  <text x="125" y="228" text-anchor="middle" class="code">SRR… SRX… SRS…</text>
+  <text x="125" y="243" text-anchor="middle" class="code">SRP… PRJNA… SAMN…</text>
+  <text x="125" y="261" text-anchor="middle" class="s">resolved by the ENA portal API</text>
+
+  <rect x="20" y="282" width="210" height="58" rx="7" fill="#e8f1fb" stroke="#4a86c5"/>
+  <text x="125" y="303" text-anchor="middle" class="h">FASTQ URLs</text>
+  <text x="125" y="321" text-anchor="middle" class="s">HTTPS / FTP, .fastq(.gz)</text>
+
+  <rect x="20" y="352" width="210" height="58" rx="7" fill="#e8f1fb" stroke="#4a86c5"/>
+  <text x="125" y="373" text-anchor="middle" class="h">Local files</text>
+  <text x="125" y="391" text-anchor="middle" class="s">FASTQ(.gz), stdin, interleaved</text>
+
+  <rect x="20" y="422" width="210" height="58" rx="7" fill="#e8f1fb" stroke="#4a86c5"/>
+  <text x="125" y="443" text-anchor="middle" class="h">.sra files / runs</text>
+  <text x="125" y="461" text-anchor="middle" class="s">decoded by fastq-dump --stdout</text>
+
+  <!-- ===================== reader ===================== -->
+  <rect x="280" y="190" width="250" height="290" rx="9" fill="#eef7ee" stroke="#4c9a4c"/>
+  <text x="405" y="214" text-anchor="middle" class="h">Streaming download</text>
+  <text x="405" y="232" text-anchor="middle" class="s">HTTPS, automatic resume (Range)</text>
+  <text x="405" y="246" text-anchor="middle" class="s">after network errors</text>
+  <line x1="405" y1="254" x2="405" y2="272" class="arrow"/>
+  <text x="405" y="287" text-anchor="middle" class="h">gzip decoding + FASTQ parsing</text>
+  <text x="405" y="303" text-anchor="middle" class="s">one thread per file</text>
+  <line x1="405" y1="311" x2="405" y2="329" class="arrow"/>
+  <rect x="300" y="334" width="210" height="62" rx="6" fill="#fff" stroke="#4c9a4c"/>
+  <text x="405" y="353" text-anchor="middle" class="h">Layout handling</text>
+  <text x="405" y="370" text-anchor="middle" class="s">single-end, or R1 + R2 read in</text>
+  <text x="405" y="384" text-anchor="middle" class="s">lockstep (mate names checked)</text>
+  <line x1="405" y1="396" x2="405" y2="414" class="arrow"/>
+  <text x="405" y="430" text-anchor="middle" class="h">Batches of 32,768 reads/pairs</text>
+  <text x="405" y="447" text-anchor="middle" class="s">bounded channel → constant RAM,</text>
+  <text x="405" y="462" text-anchor="middle" class="s">no FASTQ ever written to disk</text>
+
+  <line x1="230" y1="230" x2="280" y2="230" class="arrow"/>
+  <line x1="230" y1="311" x2="280" y2="311" class="arrow"/>
+  <line x1="230" y1="381" x2="280" y2="381" class="arrow"/>
+  <line x1="230" y1="451" x2="280" y2="451" class="arrow"/>
+  <line x1="530" y1="335" x2="560" y2="335" class="arrow"/>
+
+  <!-- ===================== aligner ===================== -->
+  <rect x="560" y="206" width="280" height="420" rx="9" fill="#f3eefa" stroke="#7d5bb5"/>
+
+  <rect x="578" y="218" width="244" height="46" rx="6" fill="#fff" stroke="#7d5bb5"/>
+  <text x="700" y="237" text-anchor="middle" class="h">Read minimizers</text>
+  <text x="700" y="254" text-anchor="middle" class="s">same (w,k) as the index</text>
+  <line x1="700" y1="264" x2="700" y2="278" class="arrow"/>
+
+  <rect x="578" y="280" width="244" height="46" rx="6" fill="#fff" stroke="#7d5bb5"/>
+  <text x="700" y="299" text-anchor="middle" class="h">Index lookup → anchors</text>
+  <text x="700" y="316" text-anchor="middle" class="s">repetitive minimizers skipped (--max-occ)</text>
+  <line x1="700" y1="326" x2="700" y2="340" class="arrow"/>
+
+  <rect x="578" y="342" width="244" height="46" rx="6" fill="#fff" stroke="#7d5bb5"/>
+  <text x="700" y="361" text-anchor="middle" class="h">Chaining DP (minimap2)</text>
+  <text x="700" y="378" text-anchor="middle" class="s">chains → candidate loci (--chain-ratio)</text>
+  <line x1="700" y1="388" x2="700" y2="402" class="arrow"/>
+
+  <rect x="578" y="404" width="244" height="46" rx="6" fill="#fff" stroke="#7d5bb5"/>
+  <text x="700" y="423" text-anchor="middle" class="h">Ungapped fast path</text>
+  <text x="700" y="440" text-anchor="middle" class="s">accepted when provably optimal (&gt;80% of reads)</text>
+  <line x1="700" y1="450" x2="700" y2="464" class="arrow"/>
+
+  <rect x="578" y="466" width="244" height="58" rx="6" fill="#fff" stroke="#7d5bb5"/>
+  <text x="700" y="485" text-anchor="middle" class="h">Banded affine-gap DP</text>
+  <text x="700" y="501" text-anchor="middle" class="s">bowtie2 scoring, -D early stop</text>
+  <text x="700" y="515" text-anchor="middle" class="s">CPU (Rust) or GPU (CUDA kernel, NVRTC)</text>
+  <line x1="700" y1="524" x2="700" y2="538" class="arrow"/>
+
+  <rect x="578" y="540" width="244" height="74" rx="6" fill="#fff" stroke="#7d5bb5"/>
+  <text x="700" y="559" text-anchor="middle" class="h">Report</text>
+  <text x="700" y="575" text-anchor="middle" class="s">traceback, CIGAR, NM/MD, MAPQ (bowtie2 V2)</text>
+  <text x="700" y="590" text-anchor="middle" class="s">paired-end: library model from the data,</text>
+  <text x="700" y="604" text-anchor="middle" class="s">concordant pairs, mate rescue</text>
+
+  <!-- ===================== writer + outputs ===================== -->
+  <line x1="840" y1="577" x2="880" y2="577" class="arrow"/>
+  <rect x="880" y="530" width="150" height="96" rx="7" fill="#eef7ee" stroke="#4c9a4c"/>
+  <text x="955" y="552" text-anchor="middle" class="h">Writer thread</text>
+  <text x="955" y="570" text-anchor="middle" class="s">BAM encoding,</text>
+  <text x="955" y="584" text-anchor="middle" class="s">BGZF compression</text>
+  <text x="955" y="598" text-anchor="middle" class="s">in parallel</text>
+  <text x="955" y="614" text-anchor="middle" class="s">(or SAM on stdout)</text>
+
+  <path d="M 1030 578 L 1052 578" stroke="#444" stroke-width="1.6" fill="none"/>
+  <path d="M 1052 227 L 1052 579" stroke="#444" stroke-width="1.6" fill="none"/>
+  <path d="M 1052 227 L 1075 227" class="arrow"/>
+  <path d="M 1052 451 L 1075 451" class="arrow"/>
+  <path d="M 1052 579 L 1075 579" class="arrow"/>
+
+  <rect x="1075" y="190" width="145" height="74" rx="7" fill="#fdecea" stroke="#d0574b"/>
+  <text x="1147" y="212" text-anchor="middle" class="h">Alignments</text>
+  <text x="1147" y="229" text-anchor="middle" class="s">BAM (unsorted) or SAM</text>
+  <text x="1147" y="244" text-anchor="middle" class="s">tags AS XS NM MD YS YT,</text>
+  <text x="1147" y="258" text-anchor="middle" class="s">one @RG per run</text>
+
+  <rect x="1075" y="420" width="145" height="62" rx="7" fill="#fdecea" stroke="#d0574b"/>
+  <text x="1147" y="442" text-anchor="middle" class="h">Report</text>
+  <text x="1147" y="458" text-anchor="middle" class="s">bowtie2-style summary,</text>
+  <text x="1147" y="472" text-anchor="middle" class="s">--metrics JSON</text>
+
+  <rect x="1075" y="548" width="145" height="62" rx="7" fill="#fdecea" stroke="#d0574b"/>
+  <text x="1147" y="568" text-anchor="middle" class="h">Library model</text>
+  <text x="1147" y="584" text-anchor="middle" class="s">orientation, fragment</text>
+  <text x="1147" y="598" text-anchor="middle" class="s">size (in the log)</text>
+
+  <text x="1147" y="300" text-anchor="middle" class="s">optional, via scripts:</text>
+  <text x="1147" y="315" text-anchor="middle" class="s">samtools sort + index</text>
+  <text x="1147" y="330" text-anchor="middle" class="s">→ sorted BAM + .bai,</text>
+  <text x="1147" y="345" text-anchor="middle" class="s">summary.tsv</text>
+
+  <!-- ===================== interfaces (bottom band) ===================== -->
+  <rect x="20" y="652" width="1200" height="92" rx="10" fill="#f6f6f6" stroke="#ddd"/>
+  <text x="34" y="672" class="lane">HOW TO RUN IT</text>
+  <rect x="40" y="682" width="270" height="50" rx="7" fill="#fff" stroke="#999"/>
+  <text x="175" y="702" text-anchor="middle" class="h">Command line</text>
+  <text x="175" y="720" text-anchor="middle" class="code">sralign index | align | resolve</text>
+  <rect x="330" y="682" width="270" height="50" rx="7" fill="#fff" stroke="#999"/>
+  <text x="465" y="702" text-anchor="middle" class="h">Python API</text>
+  <text x="465" y="720" text-anchor="middle" class="code">import sralign; sralign.align(…)</text>
+  <rect x="620" y="682" width="290" height="50" rx="7" fill="#fff" stroke="#999"/>
+  <text x="765" y="702" text-anchor="middle" class="h">scripts/align_local.py</text>
+  <text x="765" y="720" text-anchor="middle" class="s">a folder of FASTQ / .sra → one BAM per sample</text>
+  <rect x="930" y="682" width="270" height="50" rx="7" fill="#fff" stroke="#999"/>
+  <text x="1065" y="702" text-anchor="middle" class="h">scripts/align_remote.py</text>
+  <text x="1065" y="720" text-anchor="middle" class="s">accession lists / SraRunTable → BAMs</text>
+  <path d="M 860 132 L 860 303 L 824 303" class="dash"/>
+</svg>

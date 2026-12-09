@@ -125,7 +125,7 @@ def build_parser() -> argparse.ArgumentParser:
     perf.add_argument("--device", type=int, default=0, help="CUDA device ordinal")
     perf.add_argument("--preload", action="store_true", help="read the whole index in RAM before starting")
     perf.add_argument("--max-reads", type=int, default=0,
-                      help="stop after this many reads (single-end) or pairs (paired-end) per output; 0 = all")
+                      help="stop after this many reads (single-end) or pairs (paired-end) per input run/file; 0 = all")
     pa.add_argument("-q", "--quiet", action="store_true")
     pa.add_argument("-v", "--verbose", action="store_true")
     return p

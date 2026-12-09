@@ -15,21 +15,24 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import matplotlib.ticker  # noqa: E402,F401
 
-STYLE = {
-    "sralign": dict(color="#d62728", marker="o", lw=2.6, zorder=5),
-    "fasterq-dump+bowtie2": dict(color="#1f77b4", marker="s", lw=1.6),
-    "fasterq-dump+bwa": dict(color="#2ca02c", marker="^", lw=1.6),
-    "wget+fasterq-dump+bowtie2": dict(color="#1f77b4", marker="s", lw=1.6, ls="--", mfc="white"),
-    "wget+fasterq-dump+bwa": dict(color="#2ca02c", marker="^", lw=1.6, ls="--", mfc="white"),
-    "fasterq-dump+minimap2": dict(color="#9467bd", marker="D", lw=1.6),
-    "wget+fasterq-dump+minimap2": dict(color="#9467bd", marker="D", lw=1.6, ls="--", mfc="white"),
+# colour = aligner, line style = how the data is fetched
+_COL = {"bowtie2": "#1f77b4", "bwa": "#2ca02c", "minimap2": "#9467bd"}
+_FETCH = {
+    "curl-pipe": dict(ls=(0, (6, 2, 1, 2)), marker="v", lw=1.6),             # streamed into the aligner
+    "aria2c": dict(ls=":", marker="x", lw=1.8),                               # multi-connection download
+    "fasterq-dump": dict(ls="-", marker="s", lw=1.4),                         # .sra -> FASTQ on disk
+    "wget+fasterq-dump": dict(ls="--", marker="s", lw=1.4, mfc="white"),      # .sra kept + FASTQ on disk
 }
+STYLE = {"sralign": dict(color="#d62728", marker="o", lw=2.8, zorder=5)}
+for _f, _st in _FETCH.items():
+    for _a, _c in _COL.items():
+        STYLE[f"{_f}+{_a}"] = dict(color=_c, **_st)
 METRICS = [
-    ("wall_s", "Temps d'exécution (s)", 1.0, False),
-    ("peak_rss_bytes", "Pic de mémoire RAM (Mo)", 1e-6, False),
-    ("peak_disk_bytes", "Pic d'espace disque (Mo)", 1e-6, True),
-    ("sensitivity", "Accuracy : reads correctement alignés (%)", 100.0, False),
-    ("q10_precision", "Précision à MAPQ ≥ 10 (%)", 100.0, False),
+    ("wall_s", "Wall time (s)", 1.0, False),
+    ("peak_rss_bytes", "Peak RAM (MB)", 1e-6, False),
+    ("peak_disk_bytes", "Peak disk usage (MB)", 1e-6, True),
+    ("sensitivity", "Accuracy: correctly aligned reads (%)", 100.0, False),
+    ("q10_precision", "Precision at MAPQ ≥ 10 (%)", 100.0, False),
 ]
 LAYOUT = {"se": "single-end", "pe": "paired-end"}
 
@@ -73,6 +76,10 @@ def draw(ax, rows, layout, metric, label, scale, logy):
         ys = [t[1] for t in s[pipe]]
         ax.plot(xs, ys, label=pipe, ms=6, **STYLE[pipe])
     ax.set_xscale("log")
+    xf = matplotlib.ticker.ScalarFormatter()
+    xf.set_scientific(False)
+    ax.xaxis.set_major_formatter(xf)
+    ax.xaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
     if logy:
         ax.set_yscale("log")
     else:
@@ -86,14 +93,14 @@ def draw(ax, rows, layout, metric, label, scale, logy):
             if hi - lo < 0.5:  # avoid magnifying differences of a few reads
                 mid = (hi + lo) / 2
                 ax.set_ylim(min(mid - 0.25, lo), min(100.0, max(mid + 0.25, hi)))
-    ax.set_xlabel("Taille du jeu de données (Mo de FASTQ.gz)")
+    ax.set_xlabel("Dataset size (MB of FASTQ.gz)")
     ax.set_ylabel(label)
     ax.set_title(f"{label.split(' (')[0]} — {LAYOUT[layout]}", fontsize=11)
     ax.grid(True, which="both", alpha=0.3)
 
 
 def table(rows):
-    lines = ["| layout | reads/paires | FASTQ.gz (Mo) | pipeline | temps (s) | RAM pic (Mo) | disque pic (Mo) | accuracy (%) | précision MAPQ≥10 (%) |",
+    lines = ["| layout | reads/pairs | FASTQ.gz (MB) | pipeline | time (s) | peak RAM (MB) | peak disk (MB) | accuracy (%) | precision MAPQ≥10 (%) |",
              "|---|---:|---:|---|---:|---:|---:|---:|---:|"]
     order = list(STYLE)
     for r in sorted(rows, key=lambda r: (r["layout"], r["n"] or 0, order.index(r["pipeline"]) if r["pipeline"] in order else 9)):
@@ -114,9 +121,9 @@ def main():
     layouts = [l for l in ("se", "pe") if any(r["layout"] == l for r in rows)]
     for metric, label, scale, logy in METRICS:
         for lay in layouts:
-            fig, ax = plt.subplots(figsize=(6.4, 4.6))
+            fig, ax = plt.subplots(figsize=(9.0, 4.8))
             draw(ax, rows, lay, metric, label, scale, logy)
-            ax.legend(fontsize=8)
+            ax.legend(fontsize=8, loc="center left", bbox_to_anchor=(1.01, 0.5), frameon=False)
             fig.tight_layout()
             fig.savefig(os.path.join(a.outdir, f"{metric}_{lay}.png"), dpi=130)
             plt.close(fig)
@@ -125,8 +132,8 @@ def main():
         for j, (metric, label, scale, logy) in enumerate(METRICS):
             draw(axes[i][j], rows, lay, metric, label, scale, logy)
     h, l = axes[0][0].get_legend_handles_labels()
-    fig.legend(h, l, loc="upper center", ncol=min(len(l), 7), fontsize=11, frameon=False)
-    fig.tight_layout(rect=(0, 0, 1, 0.94))
+    fig.legend(h, l, loc="upper center", ncol=min(len(l), 7), fontsize=10, frameon=False)
+    fig.tight_layout(rect=(0, 0, 1, 0.91))
     fig.savefig(os.path.join(a.outdir, "overview.png"), dpi=110)
     with open(os.path.join(a.outdir, "results_table.md"), "w") as fh:
         fh.write(table(rows) + "\n")

@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""Static HTTP server with Range support and a *global* bandwidth cap.
+"""Static HTTP server with Range support and bandwidth caps.
 
 Used by the benchmark to emulate a remote SRA/ENA endpoint: every pipeline downloads
 its input (FASTQ.gz for ENA-style streaming, .sra for SRA-style tools) through the
-same capped link, so network time is accounted for fairly.
+same capped server, so network time is accounted for fairly.
 
-    throttled_server.py --dir data --port 8765 --mbps 20
+Two caps apply, as on real public servers: each connection is limited to
+--mbps-per-conn (what a single HTTP stream gets from ENA), and all connections together
+share --mbps (the client's link). Multi-connection downloaders such as aria2c -x 16 can
+therefore go faster than a single curl/wget stream, up to the global cap.
+
+    throttled_server.py --dir data --port 8765 --mbps-per-conn 20 --mbps 100
 """
 import argparse
 import os
@@ -37,7 +42,8 @@ class Bucket:
             time.sleep(min(wait, 0.05))
 
 
-BUCKET = Bucket(0)
+BUCKET = Bucket(0)          # global link
+PER_CONN_RATE = 0.0         # per connection, bytes/s (0 = unlimited)
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -68,6 +74,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(end - start + 1))
         self.send_header("Accept-Ranges", "bytes")
         self.end_headers()
+        conn = Bucket(PER_CONN_RATE)
         with open(path, "rb") as fh:
             fh.seek(start)
             left = end - start + 1
@@ -75,6 +82,7 @@ class Handler(SimpleHTTPRequestHandler):
                 chunk = fh.read(min(65536, left))
                 if not chunk:
                     break
+                conn.take(len(chunk))
                 BUCKET.take(len(chunk))
                 try:
                     self.wfile.write(chunk)
@@ -87,9 +95,12 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--dir", required=True)
     p.add_argument("--port", type=int, default=8765)
-    p.add_argument("--mbps", type=float, default=20.0, help="global cap in MB/s (0 = unlimited)")
+    p.add_argument("--mbps", type=float, default=100.0, help="global cap in MB/s (0 = unlimited)")
+    p.add_argument("--mbps-per-conn", type=float, default=20.0, help="cap per connection in MB/s (0 = unlimited)")
     a = p.parse_args()
+    global PER_CONN_RATE
     BUCKET.rate = a.mbps * 1e6
+    PER_CONN_RATE = a.mbps_per_conn * 1e6
     os.chdir(a.dir)
     ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()
 
