@@ -100,6 +100,7 @@ fn resolve<'py>(py: Python<'py>, accession: String, ena_base: Option<String>) ->
             d.set_item("run", r.run)?;
             d.set_item("layout", if r.layout == Layout::Paired { "paired" } else { "single" })?;
             d.set_item("urls", r.urls)?;
+            d.set_item("md5", r.md5)?;
             d.set_item("read_count", r.read_count)?;
             d.set_item("bytes", r.bytes)?;
             Ok(d)
@@ -138,9 +139,9 @@ fn parse_input(d: &Bound<'_, PyDict>) -> PyResult<(InputSpec, Option<String>)> {
     let rg = get("rg")?;
     let need = |k: &str| -> PyResult<String> { get(k)?.ok_or_else(|| PyValueError::new_err(format!("input missing '{k}'"))) };
     let spec = match kind.as_str() {
-        "single" => InputSpec::Single(need("r1")?),
-        "paired" => InputSpec::Paired(need("r1")?, need("r2")?),
-        "interleaved" => InputSpec::Interleaved(need("r1")?),
+        "single" => InputSpec::Single(need("r1")?, get("md5_1")?),
+        "paired" => InputSpec::Paired(need("r1")?, need("r2")?, get("md5_1")?, get("md5_2")?),
+        "interleaved" => InputSpec::Interleaved(need("r1")?, get("md5_1")?),
         "sra" => InputSpec::SraTools {
             accession: need("accession")?,
             tool: get("tool")?.unwrap_or_else(|| "fastq-dump".into()),
