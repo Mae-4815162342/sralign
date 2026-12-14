@@ -51,79 +51,320 @@ pub fn agent() -> ureq::Agent {
     ureq::Agent::new_with_config(cfg)
 }
 
-/// HTTP body reader that transparently resumes (Range requests) after network errors.
+/// Bytes already delivered that are requested again at each resume and compared with
+/// what the server sends back (detects servers that resume at the wrong offset).
+const OVERLAP: usize = 256 * 1024;
+
+/// Why (re)opening the stream failed.
+enum OpenError {
+    /// network problem: worth retrying
+    Retry(anyhow::Error),
+    /// the server did not honour the requested range: a full re-download can recover
+    BadRange(anyhow::Error),
+    /// the file changed or the server returns inconsistent data: retrying cannot help
+    Fatal(anyhow::Error),
+}
+
+impl From<ureq::Error> for OpenError {
+    fn from(e: ureq::Error) -> Self {
+        OpenError::Retry(anyhow!("{e}"))
+    }
+}
+
+impl From<std::io::Error> for OpenError {
+    fn from(e: std::io::Error) -> Self {
+        OpenError::Retry(anyhow!("{e}"))
+    }
+}
+
+/// HTTP body reader that resumes after network errors without ever corrupting data.
+///
+/// At each resume it:
+/// * asks again for the last 256 KiB already delivered (`Range: bytes=pos-256K-`) and
+///   checks that the server returns exactly the same bytes; on mismatch (server resuming
+///   at the wrong offset) it re-downloads the file from the start, skipping what was
+///   already delivered, and verifies the overlap again;
+/// * checks the `Content-Range` announced by the server, the total size and the ETag,
+///   with `If-Range` so that a file changed on the server is never spliced;
+/// * asks for the raw bytes (`Accept-Encoding: identity`, no transparent decompression).
+///
+/// At the end of the stream it checks the total size and, when known (ENA provides it),
+/// the MD5 of the whole file. Any inconsistency is a hard error, never silent corruption.
 pub struct ResumableHttp {
     agent: ureq::Agent,
     url: String,
     body: Option<ureq::BodyReader<'static>>,
     pos: u64,
+    total: Option<u64>,
+    etag: Option<String>,
+    tail: Vec<u8>,
+    md5: Option<(md5::Md5, String)>,
     retries: u32,
     max_retries: u32,
+    resumes: u32,
+    done: bool,
+}
+
+fn header(resp: &ureq::http::Response<ureq::Body>, name: &str) -> Option<String> {
+    resp.headers().get(name).and_then(|v| v.to_str().ok()).map(|s| s.trim().to_string())
+}
+
+/// Parse `Content-Range: bytes START-END/TOTAL`.
+fn parse_content_range(v: &str) -> Option<(u64, u64, Option<u64>)> {
+    let v = v.trim().strip_prefix("bytes")?.trim();
+    let (range, total) = v.split_once('/')?;
+    let (s, e) = range.split_once('-')?;
+    let total = if total.trim() == "*" { None } else { Some(total.trim().parse().ok()?) };
+    Some((s.trim().parse().ok()?, e.trim().parse().ok()?, total))
+}
+
+fn read_full(body: &mut ureq::BodyReader<'static>, n: usize) -> std::io::Result<Vec<u8>> {
+    let mut v = vec![0u8; n];
+    body.read_exact(&mut v)?;
+    NET_BYTES.fetch_add(n as u64, Ordering::Relaxed);
+    Ok(v)
+}
+
+fn skip_bytes(body: &mut ureq::BodyReader<'static>, mut n: u64) -> std::io::Result<()> {
+    let mut sink = vec![0u8; 1 << 16];
+    while n > 0 {
+        let k = body.read(&mut sink[..n.min(1 << 16) as usize])?;
+        if k == 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "stream ended while skipping"));
+        }
+        NET_BYTES.fetch_add(k as u64, Ordering::Relaxed);
+        n -= k as u64;
+    }
+    Ok(())
 }
 
 impl ResumableHttp {
-    pub fn open(url: &str) -> Result<ResumableHttp> {
-        let mut r = ResumableHttp { agent: agent(), url: url.to_string(), body: None, pos: 0, retries: 0, max_retries: 20 };
-        r.connect().with_context(|| format!("cannot open {url}"))?;
+    /// Open `url`; `md5` is the expected MD5 (hex) of the whole file, if known.
+    pub fn open(url: &str, md5: Option<String>) -> Result<ResumableHttp> {
+        use md5::Digest;
+        let mut r = ResumableHttp {
+            agent: agent(),
+            url: url.to_string(),
+            body: None,
+            pos: 0,
+            total: None,
+            etag: None,
+            tail: Vec::with_capacity(2 * OVERLAP),
+            md5: md5.filter(|m| !m.is_empty()).map(|m| (md5::Md5::new(), m.to_ascii_lowercase())),
+            retries: 0,
+            max_retries: 20,
+            resumes: 0,
+            done: false,
+        };
+        match r.request(0, false) {
+            Ok(body) => r.body = Some(body),
+            Err(OpenError::Retry(e)) | Err(OpenError::BadRange(e)) | Err(OpenError::Fatal(e)) => {
+                return Err(e.context(format!("cannot open {url}")))
+            }
+        }
         Ok(r)
     }
 
-    fn connect(&mut self) -> Result<()> {
-        let mut req = self.agent.get(&self.url);
-        if self.pos > 0 {
-            req = req.header("Range", format!("bytes={}-", self.pos));
-        }
-        let resp = req.call().map_err(|e| anyhow!("{e}"))?;
-        let status = resp.status().as_u16();
-        let mut body = resp.into_body().into_with_config().limit(u64::MAX).reader();
-        if self.pos > 0 && status != 206 {
-            // server ignored the Range header: skip what we already consumed
-            let mut skip = self.pos;
-            let mut sink = [0u8; 65536];
-            while skip > 0 {
-                let n = body.read(&mut sink[..skip.min(65536) as usize])?;
-                if n == 0 {
-                    bail!("stream ended while resuming");
-                }
-                skip -= n as u64;
+    /// Issue a GET whose body is positioned at byte `start` of the file, either with a
+    /// Range request (`ranged`) or by skipping from the beginning of a full response.
+    fn request(&mut self, start: u64, ranged: bool) -> Result<ureq::BodyReader<'static>, OpenError> {
+        let mut req = self.agent.get(&self.url).header("Accept-Encoding", "identity");
+        if ranged && start > 0 {
+            req = req.header("Range", format!("bytes={start}-"));
+            if let Some(et) = &self.etag {
+                // if the file changed, the server answers 200 with the new file instead
+                req = req.header("If-Range", et.as_str());
             }
         }
+        let resp = req.call()?;
+        let status = resp.status().as_u16();
+        let etag = header(&resp, "etag");
+        let clen: Option<u64> = header(&resp, "content-length").and_then(|v| v.parse().ok());
+        let crange = header(&resp, "content-range");
+        if let Some(enc) = header(&resp, "content-encoding") {
+            if !enc.eq_ignore_ascii_case("identity") {
+                return Err(OpenError::Fatal(anyhow!("server applied Content-Encoding '{enc}' despite Accept-Encoding: identity")));
+            }
+        }
+        if let (Some(known), Some(new)) = (&self.etag, &etag) {
+            if known != new {
+                return Err(OpenError::Fatal(anyhow!("file changed on the server during the download (ETag {known} -> {new})")));
+            }
+        }
+        let file_size = match status {
+            206 => {
+                let (s, _e, t) = crange
+                    .as_deref()
+                    .and_then(parse_content_range)
+                    .ok_or_else(|| OpenError::Retry(anyhow!("206 response without a valid Content-Range")))?;
+                if s != start {
+                    // the server does not honour the requested offset: do not trust its ranges
+                    return Err(OpenError::BadRange(anyhow!("server resumed at byte {s} instead of {start}")));
+                }
+                t
+            }
+            200 => clen,
+            _ => return Err(OpenError::Retry(anyhow!("unexpected HTTP status {status}"))),
+        };
+        match (self.total, file_size) {
+            (Some(a), Some(b)) if a != b => {
+                return Err(OpenError::Fatal(anyhow!("file size changed on the server during the download ({a} -> {b} bytes)")))
+            }
+            (None, Some(b)) => self.total = Some(b),
+            _ => {}
+        }
+        if self.etag.is_none() {
+            self.etag = etag;
+        }
+        let mut body = resp.into_body().into_with_config().limit(u64::MAX).reader();
+        if status == 200 && start > 0 {
+            skip_bytes(&mut body, start)?;
+        }
+        Ok(body)
+    }
+
+    /// Reconnect at `self.pos`, verifying that the server returns the same bytes.
+    fn resume(&mut self) -> Result<(), OpenError> {
+        let ov = self.tail.len().min(OVERLAP).min(self.pos as usize);
+        let start = self.pos - ov as u64;
+        let expected = self.tail[self.tail.len() - ov..].to_vec();
+        // 1. ranged request starting `ov` bytes before the resume point
+        let ranged = match self.request(start, true) {
+            Ok(mut b) => {
+                let got = read_full(&mut b, ov)?;
+                if got == expected {
+                    log::info!("[stream] {}: resumed at byte {} (the {} bytes of overlap match)", self.url, self.pos, ov);
+                    Some(b)
+                } else {
+                    log::warn!(
+                        "[stream] {}: data returned after resuming at byte {} does not match the {} bytes already \
+                         received; re-downloading from the start",
+                        self.url,
+                        self.pos,
+                        ov
+                    );
+                    None
+                }
+            }
+            Err(OpenError::BadRange(e)) => {
+                log::warn!("[stream] {}: {e:#}; re-downloading from the start", self.url);
+                None
+            }
+            Err(e) => return Err(e),
+        };
+        // 2. fall back to a full download, skipping what was already delivered
+        let body = match ranged {
+            Some(b) => b,
+            None => {
+                let mut b = match self.request(start, false) {
+                    Ok(b) => b,
+                    Err(OpenError::BadRange(e)) => return Err(OpenError::Fatal(e)),
+                    Err(e) => return Err(e),
+                };
+                let again = read_full(&mut b, ov)?;
+                if again != expected {
+                    return Err(OpenError::Fatal(anyhow!(
+                        "the server returns different data for bytes {start}-{} than before: refusing to continue",
+                        self.pos
+                    )));
+                }
+                log::info!("[stream] {}: full re-download matches the data already received; continuing at byte {}", self.url, self.pos);
+                b
+            }
+        };
+        self.resumes += 1;
         self.body = Some(body);
+        Ok(())
+    }
+
+    fn deliver(&mut self, data: &[u8]) {
+        use md5::Digest;
+        self.pos += data.len() as u64;
+        NET_BYTES.fetch_add(data.len() as u64, Ordering::Relaxed);
+        if let Some((ctx, _)) = self.md5.as_mut() {
+            ctx.update(data);
+        }
+        self.tail.extend_from_slice(data);
+        if self.tail.len() > 2 * OVERLAP {
+            let cut = self.tail.len() - OVERLAP;
+            self.tail.drain(..cut);
+        }
+    }
+
+    fn finish(&mut self) -> std::io::Result<()> {
+        use md5::Digest;
+        self.done = true;
+        if let Some((ctx, want)) = self.md5.take() {
+            let got: String = ctx.finalize().iter().map(|b| format!("{b:02x}")).collect();
+            if got != want {
+                return Err(std::io::Error::other(format!(
+                    "MD5 mismatch for {}: expected {want}, got {got} (corrupted download)",
+                    self.url
+                )));
+            }
+            log::info!("[stream] {}: {} bytes, MD5 verified{}", self.url, self.pos, if self.resumes > 0 { format!(" after {} resume(s)", self.resumes) } else { String::new() });
+        }
         Ok(())
     }
 }
 
 impl Read for ResumableHttp {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.done || buf.is_empty() {
+            return Ok(0);
+        }
         loop {
             if self.body.is_none() {
-                if let Err(e) = self.connect() {
-                    self.retries += 1;
-                    if self.retries > self.max_retries {
-                        return Err(std::io::Error::other(e.to_string()));
+                match self.resume() {
+                    Ok(()) => {}
+                    Err(OpenError::Fatal(e)) | Err(OpenError::BadRange(e)) => {
+                        return Err(std::io::Error::other(format!("{}: {e:#}", self.url)))
                     }
-                    log::warn!("reconnecting to {} (attempt {}): {e}", self.url, self.retries);
-                    std::thread::sleep(Duration::from_secs((2u64 << self.retries.min(5)).min(60)));
-                    continue;
+                    Err(OpenError::Retry(e)) => {
+                        self.retries += 1;
+                        if self.retries > self.max_retries {
+                            return Err(std::io::Error::other(format!("{}: giving up after {} attempts: {e:#}", self.url, self.max_retries)));
+                        }
+                        log::warn!("[stream] reconnecting to {} at byte {} (attempt {}): {e:#}", self.url, self.pos, self.retries);
+                        std::thread::sleep(Duration::from_secs((1u64 << self.retries.min(5)).min(30)));
+                        continue;
+                    }
                 }
             }
             match self.body.as_mut().unwrap().read(buf) {
-                Ok(n) => {
-                    self.pos += n as u64;
-                    NET_BYTES.fetch_add(n as u64, Ordering::Relaxed);
-                    if n > 0 {
-                        self.retries = 0;
+                Ok(0) => {
+                    if let Some(t) = self.total {
+                        if self.pos < t {
+                            log::warn!("[stream] {}: connection closed at byte {} of {}; resuming", self.url, self.pos, t);
+                            self.body = None;
+                            self.retries += 1;
+                            if self.retries > self.max_retries {
+                                return Err(std::io::Error::other(format!("{}: truncated at byte {} of {}", self.url, self.pos, t)));
+                            }
+                            continue;
+                        }
                     }
+                    self.finish()?;
+                    return Ok(0);
+                }
+                Ok(n) => {
+                    if let Some(t) = self.total {
+                        if self.pos + n as u64 > t {
+                            return Err(std::io::Error::other(format!("{}: server sent more than the {} bytes announced", self.url, t)));
+                        }
+                    }
+                    self.deliver(&buf[..n]);
+                    self.retries = 0;
                     return Ok(n);
                 }
                 Err(e) => {
+                    log::warn!("[stream] {}: network error at byte {} ({e}); resuming", self.url, self.pos);
+                    self.body = None;
                     self.retries += 1;
                     if self.retries > self.max_retries {
                         return Err(e);
                     }
-                    log::warn!("network error on {} at byte {} ({e}); resuming", self.url, self.pos);
-                    self.body = None;
-                    std::thread::sleep(Duration::from_secs(2));
+                    std::thread::sleep(Duration::from_secs(1));
                 }
             }
         }
@@ -152,11 +393,12 @@ fn normalize_url(s: &str) -> String {
 }
 
 /// Open a local path, '-' (stdin) or an http(s)/ftp URL as a FASTQ text stream.
-pub fn open_stream(spec: &str) -> Result<Box<dyn BufRead + Send>> {
+/// `md5` (hex) is checked at the end of a remote download when given.
+pub fn open_stream(spec: &str, md5: Option<String>) -> Result<Box<dyn BufRead + Send>> {
     let raw: Box<dyn Read + Send> = if spec == "-" {
         Box::new(std::io::stdin())
     } else if spec.starts_with("http://") || spec.starts_with("https://") || spec.starts_with("ftp://") || spec.starts_with("ftp.") {
-        Box::new(ResumableHttp::open(&normalize_url(spec))?)
+        Box::new(ResumableHttp::open(&normalize_url(spec), md5)?)
     } else {
         Box::new(std::fs::File::open(spec).with_context(|| format!("cannot open {spec}"))?)
     };
@@ -170,6 +412,8 @@ pub struct RunInfo {
     pub run: String,
     pub layout: Layout,
     pub urls: Vec<String>,
+    /// expected MD5 of each file of `urls` (from ENA), empty string when unknown
+    pub md5: Vec<String>,
     pub read_count: Option<u64>,
     pub bytes: Option<u64>,
 }
@@ -179,7 +423,7 @@ pub struct RunInfo {
 pub fn resolve_ena(accession: &str, base: Option<&str>) -> Result<Vec<RunInfo>> {
     let base = base.unwrap_or("https://www.ebi.ac.uk/ena/portal/api");
     let url = format!(
-        "{base}/filereport?accession={accession}&result=read_run&fields=run_accession,library_layout,fastq_ftp,fastq_bytes,read_count&format=tsv"
+        "{base}/filereport?accession={accession}&result=read_run&fields=run_accession,library_layout,fastq_ftp,fastq_bytes,fastq_md5,read_count&format=tsv"
     );
     let mut resp = agent().get(&url).call().map_err(|e| anyhow!("ENA query failed for {accession}: {e}"))?;
     let text = resp.body_mut().read_to_string().map_err(|e| anyhow!("{e}"))?;
@@ -197,6 +441,7 @@ pub fn parse_ena_tsv(text: &str) -> Result<Vec<RunInfo>> {
     );
     let ci_bytes = col("fastq_bytes");
     let ci_count = col("read_count");
+    let ci_md5 = col("fastq_md5");
     let mut runs = Vec::new();
     for l in lines {
         if l.trim().is_empty() {
@@ -206,6 +451,10 @@ pub fn parse_ena_tsv(text: &str) -> Result<Vec<RunInfo>> {
         let get = |i: Option<usize>| i.and_then(|i| f.get(i)).copied().unwrap_or("");
         let run = get(Some(ci_run)).to_string();
         let files: Vec<String> = get(Some(ci_ftp)).split(';').filter(|s| !s.is_empty()).map(normalize_url).collect();
+        let md5s: Vec<&str> = get(ci_md5).split(';').collect();
+        let md5_of = |u: &String| -> String {
+            files.iter().position(|f| f == u).and_then(|i| md5s.get(i)).map(|m| m.trim().to_string()).unwrap_or_default()
+        };
         let r1 = files.iter().find(|u| u.ends_with("_1.fastq.gz"));
         let r2 = files.iter().find(|u| u.ends_with("_2.fastq.gz"));
         let declared = get(ci_lay).to_ascii_uppercase();
@@ -224,7 +473,8 @@ pub fn parse_ena_tsv(text: &str) -> Result<Vec<RunInfo>> {
         };
         let bytes = get(ci_bytes).split(';').filter_map(|x| x.parse::<u64>().ok()).reduce(|a, b| a + b);
         let read_count = get(ci_count).parse::<u64>().ok();
-        runs.push(RunInfo { run, layout, urls, read_count, bytes });
+        let md5 = urls.iter().map(md5_of).collect();
+        runs.push(RunInfo { run, layout, urls, md5, read_count, bytes });
     }
     if runs.is_empty() {
         bail!("no runs found");
@@ -235,12 +485,12 @@ pub fn parse_ena_tsv(text: &str) -> Result<Vec<RunInfo>> {
 // ------------------------------------------------------------------ input definition
 
 pub enum InputSpec {
-    /// one FASTQ stream (local/URL/stdin)
-    Single(String),
-    /// two FASTQ streams read in lockstep
-    Paired(String, String),
+    /// one FASTQ stream (local/URL/stdin), with the expected MD5 of a remote file if known
+    Single(String, Option<String>),
+    /// two FASTQ streams read in lockstep (with their expected MD5s)
+    Paired(String, String, Option<String>, Option<String>),
     /// one interleaved stream (mates consecutive), e.g. `fastq-dump --split-spot -Z`
-    Interleaved(String),
+    Interleaved(String, Option<String>),
     /// sra-tools pipe for a run accession
     SraTools { accession: String, tool: String, layout: Layout, extra: Vec<String> },
 }
@@ -376,14 +626,27 @@ fn spot_name(n: &[u8]) -> &[u8] {
 impl BatchReader {
     pub fn open(spec: &InputSpec, batch_size: usize) -> Result<BatchReader> {
         let (mode, layout, child, label) = match spec {
-            InputSpec::Single(s) => (Mode::Single(Queue::new(spawn_parser(open_stream(s)?, s.clone()))), Layout::Single, None, s.clone()),
-            InputSpec::Paired(a, b) => (
-                Mode::Paired(Queue::new(spawn_parser(open_stream(a)?, a.clone())), Queue::new(spawn_parser(open_stream(b)?, b.clone()))),
+            InputSpec::Single(s, m) => (
+                Mode::Single(Queue::new(spawn_parser(open_stream(s, m.clone())?, s.clone()))),
+                Layout::Single,
+                None,
+                s.clone(),
+            ),
+            InputSpec::Paired(a, b, ma, mb) => (
+                Mode::Paired(
+                    Queue::new(spawn_parser(open_stream(a, ma.clone())?, a.clone())),
+                    Queue::new(spawn_parser(open_stream(b, mb.clone())?, b.clone())),
+                ),
                 Layout::Paired,
                 None,
                 format!("{a} + {b}"),
             ),
-            InputSpec::Interleaved(s) => (Mode::Interleaved(Queue::new(spawn_parser(open_stream(s)?, s.clone()))), Layout::Paired, None, s.clone()),
+            InputSpec::Interleaved(s, m) => (
+                Mode::Interleaved(Queue::new(spawn_parser(open_stream(s, m.clone())?, s.clone()))),
+                Layout::Paired,
+                None,
+                s.clone(),
+            ),
             InputSpec::SraTools { accession, tool, layout, extra } => {
                 let (child, out) = spawn_sra_tool(accession, tool, extra)?;
                 let mut q = Queue::new(spawn_parser(out, accession.clone()));
@@ -504,15 +767,24 @@ mod tests {
     use super::*;
     #[test]
     fn ena_tsv() {
-        let t = "run_accession\tlibrary_layout\tfastq_ftp\tfastq_bytes\tread_count\n\
-SRR1\tPAIRED\tftp.sra.ebi.ac.uk/vol1/fastq/SRR1/SRR1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/SRR1/SRR1_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/SRR1/SRR1_2.fastq.gz\t1;2;3\t10\n\
-SRR2\tSINGLE\tftp.sra.ebi.ac.uk/vol1/fastq/SRR2/SRR2.fastq.gz\t5\t7\n";
+        let t = "run_accession\tlibrary_layout\tfastq_ftp\tfastq_bytes\tfastq_md5\tread_count\n\
+SRR1\tPAIRED\tftp.sra.ebi.ac.uk/vol1/fastq/SRR1/SRR1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/SRR1/SRR1_1.fastq.gz;ftp.sra.ebi.ac.uk/vol1/fastq/SRR1/SRR1_2.fastq.gz\t1;2;3\taaa;bbb;ccc\t10\n\
+SRR2\tSINGLE\tftp.sra.ebi.ac.uk/vol1/fastq/SRR2/SRR2.fastq.gz\t5\tddd\t7\n";
         let r = parse_ena_tsv(t).unwrap();
         assert_eq!(r[0].layout, Layout::Paired);
         assert_eq!(r[0].urls[0], "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR1/SRR1_1.fastq.gz");
         assert_eq!(r[1].layout, Layout::Single);
         assert_eq!(r[1].read_count, Some(7));
         assert_eq!(r[0].bytes, Some(6));
+        // MD5s follow the selected files (the orphan-reads file is skipped)
+        assert_eq!(r[0].md5, vec!["bbb".to_string(), "ccc".to_string()]);
+        assert_eq!(r[1].md5, vec!["ddd".to_string()]);
+    }
+    #[test]
+    fn content_range() {
+        assert_eq!(parse_content_range("bytes 100-199/1000"), Some((100, 199, Some(1000))));
+        assert_eq!(parse_content_range("bytes 0-9/*"), Some((0, 9, None)));
+        assert_eq!(parse_content_range("items 0-9/10"), None);
     }
     #[test]
     fn spot() {

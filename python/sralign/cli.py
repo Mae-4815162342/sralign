@@ -162,12 +162,15 @@ def _jobs_for_accession(acc: str, args) -> list[tuple[str, dict]]:
                                                 "layout": args.layout, "rg": r["run"], "extra": extra}))
                         continue
                     raise RuntimeError(f"run {r['run']} has no FASTQ at ENA (try --source sra-tools)")
+                # ENA's MD5s are checked at the end of each download (corruption = hard error)
+                md5 = (r.get("md5") or []) + ["", ""]
                 if lay == "paired" and len(urls) >= 2:
-                    jobs.append((r["run"], {"type": "paired", "r1": urls[0], "r2": urls[1], "rg": r["run"]}))
+                    jobs.append((r["run"], {"type": "paired", "r1": urls[0], "r2": urls[1], "rg": r["run"],
+                                            "md5_1": md5[0] or None, "md5_2": md5[1] or None}))
                 elif lay == "paired":
-                    jobs.append((r["run"], {"type": "interleaved", "r1": urls[0], "rg": r["run"]}))
+                    jobs.append((r["run"], {"type": "interleaved", "r1": urls[0], "rg": r["run"], "md5_1": md5[0] or None}))
                 else:
-                    jobs.append((r["run"], {"type": "single", "r1": urls[0], "rg": r["run"]}))
+                    jobs.append((r["run"], {"type": "single", "r1": urls[0], "rg": r["run"], "md5_1": md5[0] or None}))
             return jobs
     if not have_tool:
         raise RuntimeError(f"'{args.sra_tool}' not found in PATH (install sra-tools or use --source ena)")

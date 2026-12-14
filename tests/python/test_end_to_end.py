@@ -14,19 +14,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from evaluate import evaluate  # noqa: E402
 
-SIM = os.path.join(ROOT, "scripts", "simulate.py")
-
-
-@pytest.fixture(scope="module")
-def data(tmp_path_factory):
-    d = tmp_path_factory.mktemp("sralign")
-    subprocess.check_call([sys.executable, SIM, "genome", "--size", "1000000", "--chroms", "2", "-o", str(d / "g.fa")])
-    subprocess.check_call([sys.executable, SIM, "reads", "-r", str(d / "g.fa"), "-n", "3000", "-o", str(d / "se")])
-    subprocess.check_call([sys.executable, SIM, "reads", "-r", str(d / "g.fa"), "-n", "3000", "--paired", "-o", str(d / "pe")])
-    sralign.build_index(str(d / "g.fa"), str(d / "g.sri"))
-    return d
-
-
 def test_index(data):
     idx = sralign.Index(str(data / "g.sri"))
     assert idx.names == ["chr1", "chr2"]

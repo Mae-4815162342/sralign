@@ -1,6 +1,6 @@
 [package]
 name = "sralign"
-version = "0.2.1"
+version = "0.2.4"
 edition = "2021"
 rust-version = "1.87"
 license = "MIT"
@@ -26,6 +26,7 @@ cuda = ["dep:cudarc"]
 anyhow = "1"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 crc32fast = "1"
+md-5 = "0.10"
 rayon = "1"
 crossbeam-channel = "0.5"
 memmap2 = "0.9"

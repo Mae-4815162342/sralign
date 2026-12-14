@@ -56,4 +56,11 @@ minimap2 is 3 times faster than bwa and bowtie2 at equal accuracy. Most of the g
 
 ## 5. Streaming (`src/source.rs`, `src/pipeline.rs`)
 
-Unchanged since v0.1. The ENA portal resolves any accession into runs, layout and FASTQ.gz URLs. Each file is read over HTTPS, resuming with `Range` requests after network failures, or through `fastq-dump --stdout`. For paired-end data, R1 and R2 are parsed by two threads and assembled in the same order, batch by batch, with read-name checks. The three stages (reading, alignment, writing) are connected by bounded channels: RAM stays constant and no FASTQ is ever written to disk.
+The ENA portal resolves any accession into runs, layout, FASTQ.gz URLs and their MD5s. Each file is read over HTTPS (or through `fastq-dump --stdout`).
+
+**Verified resume (v0.2.1).** Servers sometimes drop the connection during a long transfer, and some resume at the wrong offset while announcing the right one: the bytes received after the resume are then not the continuation of the file. To make this impossible to miss, at each resume sralign:
+- asks again for the last 256 KiB already received (`Range: bytes=pos−256K-`) and checks that the server returns exactly the same bytes. If they differ, it re-downloads the file from the start, skips what was already delivered, and checks the overlap again;
+- checks the `Content-Range` announced by the server, the total size and the ETag (sent back as `If-Range`, so a file changed on the server is never spliced);
+- asks for the raw bytes (`Accept-Encoding: identity`).
+
+At the end of each file, the size is checked, along with the MD5 published by ENA. Any inconsistency stops the run with an explicit error. Corrupted data is never aligned in silence. Each resume is logged with a `[stream]` prefix, together with the result of the overlap check. For paired-end data, R1 and R2 are parsed by two threads and assembled in the same order, batch by batch, with read-name checks. The three stages (reading, alignment, writing) are connected by bounded channels: RAM stays constant and no FASTQ is ever written to disk.

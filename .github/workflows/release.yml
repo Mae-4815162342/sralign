@@ -5,7 +5,7 @@
 #      project "sralign", owner "Mae-4815162342", repository "sralign",
 #      workflow "release.yml", environment "pypi".
 #   2. GitHub repo -> Settings -> Environments -> New environment "pypi".
-# Then:  git tag v0.2.0 && git push origin v0.2.0
+# Then:  git tag v0.2.3 && git push origin v0.2.3
 #
 # The "test-pypi" job publishes to test.pypi.org instead when the workflow is run
 # manually (Actions -> Release -> Run workflow), to try the release first
