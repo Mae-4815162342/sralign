@@ -5,6 +5,7 @@
 - Aligner written in **Rust**. The algorithm follows **minimap2**, the fastest of the three aligners we compared (bowtie2, bwa, minimap2; see [docs/ALGORITHM.md](https://github.com/Mae-4815162342/sralign/blob/main/docs/ALGORITHM.md)): minimizer index, anchor chaining, then banded affine-gap DP extension, with bowtie2's scoring, presets and MAPQ model
 - Extension step accelerated with **CUDA** (kernel compiled at runtime by NVRTC), with automatic fallback to the CPU when no GPU is available
 - **Single-end** and **paired-end** support. For paired-end data, R1 and R2 are decompressed by two threads and read in lockstep, batch by batch, so that mate *i* of R1 is always aligned together with mate *i* of R2. Pairing follows: concordance checks (`--fr/--rf/--ff`, `-I/-X`, inferred from the data by default) and *mate rescue*
+- **Safe streaming**: downloads resume automatically after network errors; at each resume, the overlap with the data already received is checked, and at the end of each file the MD5 published by ENA is verified. A server that resumes at the wrong offset is detected, and the file is re-downloaded instead of being silently corrupted
 - Installable with **pip**, usable from the **command line** or from **Python**
 
 ![How sralign works](https://raw.githubusercontent.com/Mae-4815162342/sralign/main/docs/sralign_overview.png)
